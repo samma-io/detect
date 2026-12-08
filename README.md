@@ -1,6 +1,6 @@
 # detect: the Samma detect scanners
 
-Nine small, open-source security scanners. Each one checks one thing about a host, reports one
+Ten small, open-source security scanners. Each one checks one thing about a host, reports one
 message per finding with a stable check id and a severity, says how the run ended, and exits. They are the light, always-on layer of
 [Samma](https://github.com/samma-io/guide): the Samma operator runs them in your Kubernetes cluster
 against every Ingress you annotate, and the findings end up in Grafana in that same cluster.
@@ -17,6 +17,7 @@ Images are published to `ghcr.io/samma-io/detect-<tool-name>`: tagged `latest` o
 | `tls-scanner` | Certificate validity, expiry and days left, issuer, protocol, cipher | Catching expiring or invalid certificates and old TLS versions |
 | `http-headers-scanner` | Security headers: HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, X-XSS-Protection | OWASP secure-headers hygiene on every web endpoint |
 | `http-redirect-scanner` | Full redirect chain, hop by hop | Making sure HTTP goes to HTTPS and nothing redirects somewhere unexpected |
+| `http-cookies-scanner` | Cookie flags (Secure, HttpOnly, SameSite) and the CORS answer to a foreign Origin | Catching cookies a browser will leak and CORS that trusts any site, without ever recording a cookie value |
 | `port-scanner` | Open TCP ports (default 80, 443, 8080, 8443) | Spotting services that should not be exposed |
 | `ssh-banner-scanner` | SSH banner and software version | Finding outdated SSH servers |
 | `dns-scanner` | A, AAAA, MX and TXT records | Tracking DNS changes and dangling records |
@@ -89,6 +90,9 @@ TARGET=example.com docker compose -f whois-scanner/docker-compose.yaml up --buil
 
 # HTTP redirect chain
 TARGET=http://example.com docker compose -f http-redirect-scanner/docker-compose.yaml up --build
+
+# Cookie flags and CORS
+TARGET=example.com docker compose -f http-cookies-scanner/docker-compose.yaml up --build
 ```
 
 ### Read the output
@@ -121,7 +125,7 @@ in [`config.yaml`](#configuration-file), then the built-in default. A variable t
 empty counts as unset.
 
 For the tools that connect to one port under one scheme (`http-headers-scanner`,
-`http-redirect-scanner`, `waf-scanner`) the port follows the scheme: without `PORT`, `HTTPS=true`
+`http-redirect-scanner`, `http-cookies-scanner`, `waf-scanner`) the port follows the scheme: without `PORT`, `HTTPS=true`
 means 443 and `HTTPS=false` means 80, and a `port` in `config.yaml` applies only together with the
 `https` written next to it. So `HTTPS=True` on its own talks TLS to port 443; it never reuses the
 `port: 80` that `config.yaml` lists for plain HTTP (up to and including 2.0.1 it did, and recorded
@@ -240,6 +244,21 @@ TARGET=example.com docker compose -f whois-scanner/docker-compose.yaml up
 TARGET=http://example.com MAX_REDIRECTS=5 docker compose -f http-redirect-scanner/docker-compose.yaml up
 ```
 
+### http-cookies-scanner
+
+| Variable | Default | Description |
+|---|---|---|
+| `HTTPS` | `True` | Fetch `/` over TLS; `False` uses plain HTTP (Secure is then not judged) |
+| `PORT` | `443`, or `80` with `HTTPS=False` | Port to connect to |
+| `TIMEOUT` | `5` | Request timeout (seconds) |
+
+One `GET /` carries a foreign `Origin` header. Only cookie names and flags and the two
+`Access-Control-Allow-*` answers are recorded; cookie values and every other header are discarded.
+
+```bash
+TARGET=example.com docker compose -f http-cookies-scanner/docker-compose.yaml up
+```
+
 ### waf-scanner
 
 | Variable | Default | Description |
@@ -354,7 +373,7 @@ A consumer that keeps the last good result per target should replace it only whe
 process exit code follows the outcome: 0, 1, or 143 for a timeout, and 2 when `TARGET` is unset.
 
 What counts as a failed run is deliberate per scanner. A name that does not resolve fails every
-scanner. `tls-scanner`, `http-headers-scanner`, `http-redirect-scanner` and `waf-scanner` fail
+scanner. `tls-scanner`, `http-headers-scanner`, `http-redirect-scanner`, `http-cookies-scanner` and `waf-scanner` fail
 when the endpoint cannot be reached at all, because their one job is to judge that endpoint.
 `port-scanner` and `ssh-banner-scanner` treat a refused or filtered port as an empty success,
 because "nothing listens" is the answer they exist to give.
@@ -381,6 +400,12 @@ are fixed per check id; when the same observation deserves different severities 
 | `http-headers-scanner` | `SAMMA-HEADERS-PERMISSIONS-POLICY-MISSING` | INFO | Permissions-Policy header is missing |
 | `http-headers-scanner` | `SAMMA-HEADERS-X-XSS-PROTECTION-ENABLED` | INFO | Deprecated X-XSS-Protection header is enabled |
 | `http-headers-scanner` | `SAMMA-HEADERS-OBSERVED` | INFO | HTTP security headers observed |
+| `http-cookies-scanner` | `SAMMA-COOKIES-NO-SECURE` | MEDIUM | Cookie set over HTTPS without the Secure flag |
+| `http-cookies-scanner` | `SAMMA-COOKIES-NO-HTTPONLY` | LOW | Cookie without the HttpOnly flag |
+| `http-cookies-scanner` | `SAMMA-COOKIES-NO-SAMESITE` | LOW | Cookie without a SameSite attribute |
+| `http-cookies-scanner` | `SAMMA-COOKIES-OBSERVED` | INFO | Cookies and CORS headers observed |
+| `http-cookies-scanner` | `SAMMA-CORS-WILDCARD-CREDENTIALS` | HIGH | CORS trusts any origin together with credentials |
+| `http-cookies-scanner` | `SAMMA-CORS-REFLECTED-ORIGIN` | MEDIUM | CORS reflects an arbitrary Origin |
 | `http-redirect-scanner` | `SAMMA-REDIRECT-HTTPS-MISSING` | MEDIUM | HTTP is not redirected to HTTPS |
 | `http-redirect-scanner` | `SAMMA-REDIRECT-DOWNGRADE` | MEDIUM | Redirect chain downgrades HTTPS to HTTP |
 | `http-redirect-scanner` | `SAMMA-REDIRECT-OFFSITE` | INFO | Redirect leaves the target host |
@@ -464,6 +489,11 @@ http-redirect-scanner:
   timeout: 5
   max_redirects: 10
 
+http-cookies-scanner:
+  port: 443
+  https: true
+  timeout: 5
+
 waf-scanner:
   port: 443
   https: true
@@ -497,6 +527,7 @@ ghcr.io/samma-io/detect-dns-scanner:latest
 ghcr.io/samma-io/detect-ssh-banner-scanner:latest
 ghcr.io/samma-io/detect-whois-scanner:latest
 ghcr.io/samma-io/detect-http-redirect-scanner:latest
+ghcr.io/samma-io/detect-http-cookies-scanner:latest
 ghcr.io/samma-io/detect-waf-scanner:latest
 ```
 
@@ -514,7 +545,7 @@ traceroute-scanner alone, the Debian `traceroute` package. The code is owned by 
 to the `samma` user; `/out` and `/home/samma` are the writable paths. The build context is the
 repository root and `.dockerignore` keeps tests, charts and local output out of it.
 
-To bump the base, change all nine Dockerfiles at once (they are the same file apart from the
+To bump the base, change all ten Dockerfiles at once (they are the same file apart from the
 scanner name):
 
 ```bash
@@ -534,7 +565,7 @@ A release is a git tag `v<version>` where `<version>` is the content of the `VER
 `.github/workflows/release.yaml`, which
 
 1. checks that the tag matches `VERSION` and runs the unit tests;
-2. builds all nine images for `linux/amd64` and `linux/arm64` and pushes them to
+2. builds all ten images for `linux/amd64` and `linux/arm64` and pushes them to
    `ghcr.io/samma-io/detect-<tool-name>` tagged `<version>` and `<version>-<short sha>`. A release
    never moves `latest`;
 3. creates the GitHub release with a table of every image's digest and a
@@ -598,6 +629,7 @@ detect/
 ├── ssh-banner-scanner/
 ├── whois-scanner/
 ├── http-redirect-scanner/
+├── http-cookies-scanner/
 └── waf-scanner/
 
 Each tool directory:

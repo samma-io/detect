@@ -9,7 +9,7 @@ from samma_finding import Emitter, ListPublisher, Run
 from . import REPO_ROOT
 
 SCANNERS = (
-    "dns-scanner", "http-headers-scanner", "http-redirect-scanner",
+    "dns-scanner", "http-cookies-scanner", "http-headers-scanner", "http-redirect-scanner",
     "port-scanner", "ssh-banner-scanner", "tls-scanner",
     "traceroute-scanner", "waf-scanner", "whois-scanner",
 )

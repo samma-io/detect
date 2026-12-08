@@ -531,3 +531,107 @@ class WafScannerTest(unittest.TestCase):
         code, findings, _b = execute("waf-scanner", lambda run: self.mod.scan(run, self.opts, fetch_=fetch_))
         self.assertEqual(code, 0)
         self.assertEqual(findings[0]["raw"]["active_probes"][0]["error"], "TimeoutError: slow")
+
+
+class HttpCookiesScannerTest(unittest.TestCase):
+    ORIGIN = "https://samma-cors-probe.invalid"
+
+    def setUp(self):
+        self.mod = load_scanner("http-cookies-scanner")
+        self.opts = {"https": True, "port": 443, "timeout": 1}
+
+    def run_scan(self, headers, opts=None, status=200):
+        seen = {}
+
+        def fetch_(target, o, origin):
+            seen["origin"] = origin
+            return status, headers
+        code, findings, _b = execute("http-cookies-scanner",
+                                     lambda run: self.mod.scan(run, opts or self.opts, fetch_=fetch_))
+        return code, findings, seen
+
+    def test_parse_cookies_keeps_names_and_flags_only(self):
+        cookies = self.mod.parse_cookies([
+            ("Set-Cookie", "sid=topsecretvalue; Path=/; Secure; HttpOnly; SameSite=Lax"),
+            ("set-cookie", "pref=dark"),
+            ("Server", "nginx")])
+        self.assertEqual(cookies, [
+            {"name": "sid", "secure": True, "httponly": True, "samesite": "lax"},
+            {"name": "pref", "secure": False, "httponly": False, "samesite": None}])
+        self.assertNotIn("topsecretvalue", str(cookies))
+
+    def test_missing_flags_are_reported_once_each_with_names(self):
+        found = dict(self.mod.classify(self.mod.parse_cookies([
+            ("Set-Cookie", "a=1"), ("Set-Cookie", "b=2; Secure; HttpOnly; SameSite=None")]),
+            None, False, True))
+        self.assertEqual(list(found), ["SAMMA-COOKIES-NO-SECURE", "SAMMA-COOKIES-NO-HTTPONLY",
+                                       "SAMMA-COOKIES-NO-SAMESITE", "SAMMA-COOKIES-OBSERVED"])
+        for check_id in list(found)[:3]:
+            self.assertIn("1 cookie(s)", found[check_id])
+            self.assertIn(": a", found[check_id])
+
+    def test_secure_is_not_judged_over_plain_http(self):
+        cookies = self.mod.parse_cookies([("Set-Cookie", "a=1; HttpOnly; SameSite=Lax")])
+        found = [f[0] for f in self.mod.classify(cookies, None, False, False)]
+        self.assertEqual(found, ["SAMMA-COOKIES-OBSERVED"])
+
+    def test_cors_wildcard_or_reflected_with_credentials_is_high(self):
+        for origin in ("*", self.ORIGIN):
+            found = [f[0] for f in self.mod.classify([], origin, True, True)]
+            self.assertEqual(found, ["SAMMA-CORS-WILDCARD-CREDENTIALS", "SAMMA-COOKIES-OBSERVED"])
+
+    def test_cors_reflected_without_credentials(self):
+        found = [f[0] for f in self.mod.classify([], self.ORIGIN, False, True)]
+        self.assertEqual(found, ["SAMMA-CORS-REFLECTED-ORIGIN", "SAMMA-COOKIES-OBSERVED"])
+
+    def test_cors_wildcard_alone_and_other_origin_are_fine(self):
+        for origin in ("*", "https://app.example.com", None):
+            found = [f[0] for f in self.mod.classify([], origin, False, True)]
+            self.assertEqual(found, ["SAMMA-COOKIES-OBSERVED"])
+        found = [f[0] for f in self.mod.classify([], "https://app.example.com", True, True)]
+        self.assertEqual(found, ["SAMMA-COOKIES-OBSERVED"])
+
+    def test_scan_sends_foreign_origin_and_keeps_no_values(self):
+        headers = [("Set-Cookie", "sid=topsecretvalue; Path=/"),
+                   ("Access-Control-Allow-Origin", self.ORIGIN),
+                   ("Access-Control-Allow-Credentials", "true"),
+                   ("Authorization", "Bearer leaked"), ("X-Token", "tok")]
+        code, findings, seen = self.run_scan(headers)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["origin"], self.ORIGIN)
+        self.assertEqual(ids(findings), [
+            "SAMMA-COOKIES-NO-SECURE", "SAMMA-COOKIES-NO-HTTPONLY", "SAMMA-COOKIES-NO-SAMESITE",
+            "SAMMA-CORS-WILDCARD-CREDENTIALS", "SAMMA-COOKIES-OBSERVED"])
+        self.assertEqual([f["severity"] for f in findings], ["MEDIUM", "LOW", "LOW", "HIGH", "INFO"])
+        self.assertEqual(findings[0]["endpoint"], {"host": "example.com", "port": 443, "scheme": "https"})
+        blob = str([(f["evidence"], f["raw"]) for f in findings])
+        for secret in ("topsecretvalue", "leaked", "tok"):
+            self.assertNotIn(secret, blob.replace("token", ""))
+        for f in findings:
+            self.assertLessEqual(len(f["evidence"].encode()), 1024)
+
+    def test_many_cookies_stay_under_the_evidence_cap(self):
+        headers = [("Set-Cookie", "c%03d=%s" % (i, "v" * 300)) for i in range(200)]
+        _c, findings, _s = self.run_scan(headers)
+        for f in findings:
+            self.assertLessEqual(len(f["evidence"].encode()), 1024)
+        self.assertIn("(+180 more)", findings[0]["evidence"])
+
+    def test_clean_response_is_inventory_only(self):
+        headers = [("Set-Cookie", "sid=x; Secure; HttpOnly; SameSite=Strict")]
+        _c, findings, _s = self.run_scan(headers)
+        self.assertEqual(ids(findings), ["SAMMA-COOKIES-OBSERVED"])
+
+    def test_fetch_error_fails_the_run(self):
+        def fetch_(target, o, origin):
+            raise socket.timeout("slow")
+        code, findings, body = execute("http-cookies-scanner",
+                                       lambda run: self.mod.scan(run, self.opts, fetch_=fetch_))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(findings, [])
+
+    def test_settings_default_to_https_443(self):
+        self.assertEqual(self.mod.settings({}, {})["https"], True)
+        self.assertEqual(self.mod.settings({}, {})["port"], 443)
+        opts = self.mod.settings({"HTTPS": "false"}, {})
+        self.assertEqual((opts["https"], opts["port"]), (False, 80))

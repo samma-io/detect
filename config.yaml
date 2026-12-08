@@ -45,6 +45,11 @@ http-redirect-scanner:
   timeout: 5
   max_redirects: 10
 
+http-cookies-scanner:
+  port: 443
+  https: true
+  timeout: 5
+
 waf-scanner:
   port: 443
   https: true

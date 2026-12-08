@@ -78,6 +78,7 @@ jobs:
           - ssh-banner-scanner
           - whois-scanner
           - http-redirect-scanner
+          - http-cookies-scanner
           - waf-scanner
     env:
       IMAGE: ghcr.io/${{ needs.verify.outputs.owner }}/detect-${{ matrix.scanner }}
