@@ -61,6 +61,56 @@ CHECKS = {
                        "on Content-Security-Policy.",
         "references": [_MDN + "X-XSS-Protection", _OWASP_HEADERS],
     },
+    "SAMMA-HEADERS-CSP-WEAK": {
+        "severity": "LOW",
+        "title": "Content-Security-Policy allows unsafe script sources",
+        "remediation": "Remove 'unsafe-inline', 'unsafe-eval', bare * and data: from "
+                       "script-src (or default-src when script-src is absent). Use nonces "
+                       "or hashes for inline scripts.",
+        "references": [_MDN + "Content-Security-Policy/script-src", _CHEAT_SHEET],
+    },
+    "SAMMA-HEADERS-HSTS-MAX-AGE-SHORT": {
+        "severity": "LOW",
+        "title": "Strict-Transport-Security max-age is too short",
+        "remediation": "Set max-age to at least 15552000 (180 days); 31536000 (one year) "
+                       "is the usual value.",
+        "references": [
+            "https://datatracker.ietf.org/doc/html/rfc6797",
+            _CHEAT_SHEET,
+        ],
+    },
+    "SAMMA-HEADERS-HSTS-INCLUDE-SUBDOMAINS-MISSING": {
+        "severity": "INFO",
+        "title": "Strict-Transport-Security does not include subdomains",
+        "remediation": "Add includeSubDomains to Strict-Transport-Security once every "
+                       "subdomain is served over HTTPS.",
+        "references": [
+            "https://datatracker.ietf.org/doc/html/rfc6797#section-6.1.2",
+            _CHEAT_SHEET,
+        ],
+    },
+    "SAMMA-HEADERS-REFERRER-POLICY-PERMISSIVE": {
+        "severity": "LOW",
+        "title": "Referrer-Policy is permissive",
+        "remediation": "Use strict-origin-when-cross-origin or stricter instead of "
+                       "unsafe-url or no-referrer-when-downgrade, which leak full URLs "
+                       "to other sites.",
+        "references": [_MDN + "Referrer-Policy", _CHEAT_SHEET],
+    },
+    "SAMMA-HEADERS-SERVER-VERSION-DISCLOSED": {
+        "severity": "LOW",
+        "title": "Server header discloses a software version",
+        "remediation": "Configure the web server or proxy to send only the product name "
+                       "or no Server header, so the exact version is not advertised.",
+        "references": [_OWASP_HEADERS, _MDN + "Server"],
+    },
+    "SAMMA-HEADERS-X-POWERED-BY-DISCLOSED": {
+        "severity": "LOW",
+        "title": "X-Powered-By header discloses a software version",
+        "remediation": "Remove the X-Powered-By header in the framework or server "
+                       "configuration; it only helps attackers pick known exploits.",
+        "references": [_OWASP_HEADERS, _CHEAT_SHEET],
+    },
     "SAMMA-HEADERS-OBSERVED": {
         "severity": "INFO",
         "title": "HTTP security headers observed",

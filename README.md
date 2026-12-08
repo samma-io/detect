@@ -196,6 +196,8 @@ TARGET=example.com HTTPS=True docker compose -f http-headers-scanner/docker-comp
 
 Checked headers: `Strict-Transport-Security`, `Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `X-XSS-Protection`.
 
+Values are judged as well: CSP `script-src`/`default-src` with `'unsafe-inline'`, `'unsafe-eval'`, a bare `*` or `data:`; HSTS `max-age` under 15552000 s (180 days) and a missing `includeSubDomains`; permissive Referrer-Policy (`unsafe-url`, `no-referrer-when-downgrade`); and a product version in `Server` or `X-Powered-By`. Besides `/`, the fixed paths `/login` and `/api` get the same header checks after same-host redirects (at most 8 `HEAD` requests per scan, no bodies); their findings carry the path in `evidence` and `raw.path` and use the endpoint that answered.
+
 ### dns-scanner
 
 | Variable | Default | Description |
@@ -380,6 +382,12 @@ are fixed per check id; when the same observation deserves different severities 
 | `http-headers-scanner` | `SAMMA-HEADERS-REFERRER-POLICY-MISSING` | LOW | Referrer-Policy header is missing |
 | `http-headers-scanner` | `SAMMA-HEADERS-PERMISSIONS-POLICY-MISSING` | INFO | Permissions-Policy header is missing |
 | `http-headers-scanner` | `SAMMA-HEADERS-X-XSS-PROTECTION-ENABLED` | INFO | Deprecated X-XSS-Protection header is enabled |
+| `http-headers-scanner` | `SAMMA-HEADERS-CSP-WEAK` | LOW | Content-Security-Policy allows unsafe script sources |
+| `http-headers-scanner` | `SAMMA-HEADERS-HSTS-MAX-AGE-SHORT` | LOW | Strict-Transport-Security max-age is too short |
+| `http-headers-scanner` | `SAMMA-HEADERS-HSTS-INCLUDE-SUBDOMAINS-MISSING` | INFO | Strict-Transport-Security does not include subdomains |
+| `http-headers-scanner` | `SAMMA-HEADERS-REFERRER-POLICY-PERMISSIVE` | LOW | Referrer-Policy is permissive |
+| `http-headers-scanner` | `SAMMA-HEADERS-SERVER-VERSION-DISCLOSED` | LOW | Server header discloses a software version |
+| `http-headers-scanner` | `SAMMA-HEADERS-X-POWERED-BY-DISCLOSED` | LOW | X-Powered-By header discloses a software version |
 | `http-headers-scanner` | `SAMMA-HEADERS-OBSERVED` | INFO | HTTP security headers observed |
 | `http-redirect-scanner` | `SAMMA-REDIRECT-HTTPS-MISSING` | MEDIUM | HTTP is not redirected to HTTPS |
 | `http-redirect-scanner` | `SAMMA-REDIRECT-DOWNGRADE` | MEDIUM | Redirect chain downgrades HTTPS to HTTP |
