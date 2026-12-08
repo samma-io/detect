@@ -318,21 +318,185 @@ class HttpRedirectScannerTest(unittest.TestCase):
         self.assertTrue(body["message"].startswith("URLError"))
 
 
+def _der_len(n):
+    if n < 0x80:
+        return bytes([n])
+    raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(raw)]) + raw
+
+
+def _der_el(tag, body):
+    return bytes([tag]) + _der_len(len(body)) + body
+
+
+def _dkim_record(bits):
+    """A DKIM TXT value with a syntactically valid RSA public key of ``bits`` bits."""
+    import base64
+    modulus = (1 << (bits - 1)) | 1
+    n = _der_el(0x02, b"\x00" + modulus.to_bytes(bits // 8, "big"))
+    e = _der_el(0x02, b"\x01\x00\x01")
+    rsa = _der_el(0x30, n + e)
+    alg = _der_el(0x30, _der_el(0x06, bytes.fromhex("2a864886f70d010101")) + _der_el(0x05, b""))
+    spki = _der_el(0x30, alg + _der_el(0x03, b"\x00" + rsa))
+    return "v=DKIM1; k=rsa; p=" + base64.b64encode(spki).decode()
+
+
 class DnsScannerTest(unittest.TestCase):
     def setUp(self):
         self.mod = load_scanner("dns-scanner")
         self.opts = {"record_types": ["A", "AAAA", "MX", "TXT"]}
 
+    def fake(self, zone):
+        """A resolver over ``{(name, type): [values]}``; a missing key is NXDOMAIN
+        when the name has no records at all, else no answer."""
+        names = {name for name, _t in zone}
+
+        def query(name, rtype):
+            if (name, rtype) in zone:
+                return zone[(name, rtype)]
+            if name in names:
+                return None
+            raise self.mod.NameDoesNotExist(name)
+        return query
+
+    def scan_zone(self, zone, target="example.com"):
+        _c, findings, body = execute(
+            "dns-scanner", lambda run: self.mod.scan(run, self.opts, query=self.fake(zone)), target=target)
+        self.assertEqual(body["outcome"], "succeeded")
+        return findings
+
     def test_records_become_one_inventory_finding(self):
-        answers = {"A": ["192.0.2.1"], "AAAA": None, "MX": ["10 mail.example.com."], "TXT": ['"v=spf1 -all"']}
-        code, findings, _b = execute("dns-scanner",
-                                     lambda run: self.mod.scan(run, self.opts, query=lambda t, r: answers[r]))
-        self.assertEqual(code, 0)
-        self.assertEqual(ids(findings), ["SAMMA-DNS-RECORDS"])
+        zone = {("example.com", "A"): ["192.0.2.1"], ("example.com", "AAAA"): None,
+                ("example.com", "MX"): None, ("example.com", "TXT"): ['"hello"']}
+        findings = self.scan_zone(zone)
+        self.assertEqual(ids(findings)[0], "SAMMA-DNS-RECORDS")
         self.assertEqual(findings[0]["endpoint"], {"host": "example.com", "port": None, "scheme": "dns"})
         self.assertIn("AAAA: none", findings[0]["evidence"])
         self.assertIn("A: 192.0.2.1", findings[0]["evidence"])
         self.assertEqual(len(findings[0]["raw"]["records"]), 4)
+
+    def test_web_only_domain_gets_no_mail_findings(self):
+        zone = {("example.com", "A"): ["192.0.2.1"], ("example.com", "AAAA"): None,
+                ("example.com", "MX"): None, ("example.com", "TXT"): None,
+                ("example.com", "CAA"): ['0 issue "ca.example.net"'], ("example.com", "DNSKEY"): ["x"]}
+        self.assertEqual(ids(self.scan_zone(zone)), ["SAMMA-DNS-RECORDS", "SAMMA-DNS-CAA-PRESENT"])
+
+    def test_mail_domain_without_spf_or_dmarc(self):
+        zone = {("example.com", "A"): None, ("example.com", "AAAA"): None,
+                ("example.com", "MX"): ["10 mail.example.com."], ("example.com", "TXT"): ['"hello"'],
+                ("example.com", "CAA"): None, ("example.com", "DNSKEY"): None, ("example.com", "DS"): None}
+        self.assertEqual(ids(self.scan_zone(zone)), [
+            "SAMMA-DNS-RECORDS", "SAMMA-DNS-SPF-MISSING", "SAMMA-DNS-DMARC-MISSING",
+            "SAMMA-DNS-CAA-MISSING", "SAMMA-DNS-DNSSEC-NOT-SIGNED"])
+
+    def test_spf_alone_enables_mail_checks_and_dkim(self):
+        weak = _dkim_record(512)
+        zone = {("example.com", "A"): None, ("example.com", "AAAA"): None, ("example.com", "MX"): None,
+                ("example.com", "TXT"): ['"v=spf1 +all"'],
+                ("_dmarc.example.com", "TXT"): ['"v=DMARC1; p=none"'],
+                ("google._domainkey.example.com", "TXT"): ['"%s"' % weak],
+                ("example.com", "CAA"): ['0 issue "ca.example.net"'], ("example.com", "DNSKEY"): ["k"]}
+        findings = self.scan_zone(zone)
+        self.assertEqual(ids(findings), [
+            "SAMMA-DNS-RECORDS", "SAMMA-DNS-SPF-PERMISSIVE", "SAMMA-DNS-DMARC-POLICY-NONE",
+            "SAMMA-DNS-DKIM-FOUND", "SAMMA-DNS-DKIM-WEAK-KEY", "SAMMA-DNS-CAA-PRESENT"])
+        self.assertIn("512-bit", findings[4]["evidence"])
+
+    def test_good_mail_setup_and_missing_dkim_selectors_are_quiet(self):
+        zone = {("example.com", "A"): None, ("example.com", "AAAA"): None,
+                ("example.com", "MX"): ["10 mail.example.com."], ("example.com", "TXT"): ['"v=spf1 mx -all"'],
+                ("_dmarc.example.com", "TXT"): ['"v=DMARC1; p=reject"'],
+                ("example.com", "CAA"): ['0 issue "ca.example.net"'], ("example.com", "DNSKEY"): ["k"]}
+        self.assertEqual(ids(self.scan_zone(zone)), ["SAMMA-DNS-RECORDS", "SAMMA-DNS-CAA-PRESENT"])
+
+    def test_query_errors_are_never_findings(self):
+        def query(name, rtype):
+            if name != "example.com" or rtype in ("A", "AAAA"):
+                if rtype in ("A", "AAAA") and name == "example.com":
+                    return ["192.0.2.1"]
+                raise TimeoutError("timed out")
+            if rtype == "MX":
+                return ["10 mail.example.com."]
+            if rtype in ("CAA", "DNSKEY", "DS", "CNAME"):
+                raise TimeoutError("timed out")
+            return None
+        _c, findings, _b = execute("dns-scanner", lambda run: self.mod.scan(run, self.opts, query=query))
+        self.assertEqual(ids(findings), ["SAMMA-DNS-RECORDS", "SAMMA-DNS-SPF-MISSING"])
+
+    def test_dangling_cname_on_target_and_www(self):
+        zone = {("example.com", "A"): None, ("example.com", "AAAA"): None, ("example.com", "MX"): None,
+                ("example.com", "TXT"): None, ("example.com", "CAA"): ["0 issue \"x\""],
+                ("example.com", "DNSKEY"): ["k"],
+                ("www.example.com", "CNAME"): ["old.example.net."],
+                ("example.com", "CNAME"): ["site.example.org."], ("site.example.org", "A"): ["192.0.2.9"]}
+        findings = self.scan_zone(zone)
+        self.assertEqual(ids(findings)[-2:], ["SAMMA-DNS-CNAME-RECORD", "SAMMA-DNS-CNAME-DANGLING"])
+        self.assertIn("possible subdomain takeover", findings[-1]["evidence"])
+
+    def test_takeover_prone_provider(self):
+        zone = {("example.com", "A"): None, ("example.com", "AAAA"): None, ("example.com", "MX"): None,
+                ("example.com", "TXT"): None, ("example.com", "CAA"): ["0 issue \"x\""],
+                ("example.com", "DNSKEY"): ["k"],
+                ("www.example.com", "CNAME"): ["gone.github.io."]}
+        self.assertEqual(ids(self.scan_zone(zone))[-1], "SAMMA-DNS-CNAME-TAKEOVER-PRONE")
+
+    def test_ip_target_skips_hygiene(self):
+        asked = []
+
+        def query(name, rtype):
+            asked.append((name, rtype))
+            return ["198.51.100.7"]
+        _c, findings, _b = execute("dns-scanner", lambda run: self.mod.scan(run, self.opts, query=query),
+                                   target="198.51.100.7")
+        self.assertEqual(ids(findings), ["SAMMA-DNS-RECORDS"])
+        self.assertEqual(len(asked), 4)
+
+    def test_subdomain_target_skips_apex_only_checks(self):
+        zone = {("app.example.com", "A"): ["192.0.2.1"], ("app.example.com", "AAAA"): None,
+                ("app.example.com", "MX"): None, ("app.example.com", "TXT"): None,
+                ("app.example.com", "CAA"): None}
+        self.assertEqual(ids(self.scan_zone(zone, target="app.example.com")), ["SAMMA-DNS-RECORDS"])
+
+    def test_query_budget_is_capped(self):
+        probe = self.mod.Probe(lambda n, t: None, limit=3)
+        states = [probe.ask("example.com", "TXT")[0] for _ in range(5)]
+        self.assertEqual(states, ["absent"] * 3 + ["unknown"] * 2)
+
+    def test_parse_spf(self):
+        spf = self.mod.parse_spf(["v=spf1 include:a.example.net a mx -all"])
+        self.assertEqual((spf["all"], spf["lookups"]), ("-", 3))
+        self.assertEqual(self.mod.classify_spf(spf), [])
+        self.assertEqual(self.mod.classify_spf(self.mod.parse_spf(["v=spf1 ?all"])), ["SAMMA-DNS-SPF-PERMISSIVE"])
+        self.assertEqual(self.mod.classify_spf(self.mod.parse_spf(["v=spf1 all"])), ["SAMMA-DNS-SPF-PERMISSIVE"])
+        self.assertEqual(self.mod.classify_spf(self.mod.parse_spf(["v=spf1 ~all"])), [])
+        many = "v=spf1 " + " ".join("include:s%d.example.net" % i for i in range(11)) + " -all"
+        self.assertEqual(self.mod.classify_spf(self.mod.parse_spf([many])), ["SAMMA-DNS-SPF-TOO-MANY-LOOKUPS"])
+        self.assertIsNone(self.mod.parse_spf(["v=spf10 x", "hello"]))
+        self.assertEqual(self.mod.classify_spf(None), ["SAMMA-DNS-SPF-MISSING"])
+
+    def test_parse_dmarc(self):
+        c = lambda *v: self.mod.classify_dmarc(self.mod.parse_dmarc(list(v)))
+        self.assertEqual(c("v=DMARC1; p=reject; rua=mailto:r@example.com"), [])
+        self.assertEqual(c("v=DMARC1; p=none"), ["SAMMA-DNS-DMARC-POLICY-NONE"])
+        self.assertEqual(c("v=DMARC1; rua=mailto:r@example.com"), ["SAMMA-DNS-DMARC-INVALID"])
+        self.assertEqual(c("v=DMARC1; p=bogus"), ["SAMMA-DNS-DMARC-INVALID"])
+        self.assertEqual(c("v=DMARC1; p=reject", "v=DMARC1; p=none"), ["SAMMA-DNS-DMARC-INVALID"])
+        self.assertEqual(self.mod.classify_dmarc(None), ["SAMMA-DNS-DMARC-MISSING"])
+
+    def test_dkim_key_bits(self):
+        self.assertEqual(self.mod.dkim_key_bits(_dkim_record(512)), 512)
+        self.assertEqual(self.mod.dkim_key_bits(_dkim_record(1024)), 1024)
+        self.assertEqual(self.mod.dkim_key_bits(_dkim_record(2048)), 2048)
+        self.assertIsNone(self.mod.dkim_key_bits("v=DKIM1; k=rsa; p="))
+        self.assertIsNone(self.mod.dkim_key_bits("v=DKIM1; k=ed25519; p=AAAA"))
+        self.assertIsNone(self.mod.dkim_key_bits("v=DKIM1; p=!!notbase64"))
+        self.assertIsNone(self.mod.dkim_key_bits("v=DKIM1; p=AAAA"))
+        self.assertEqual(self.mod.classify_dkim(_dkim_record(1024)), ["SAMMA-DNS-DKIM-FOUND"])
+        self.assertEqual(self.mod.classify_dkim(_dkim_record(768)),
+                         ["SAMMA-DNS-DKIM-FOUND", "SAMMA-DNS-DKIM-WEAK-KEY"])
+
+    def test_txt_value_joins_chunks(self):
+        self.assertEqual(self.mod.txt_value('"v=spf1 " "-all"'), "v=spf1 -all")
 
     def test_nxdomain(self):
         def query(target, rtype):
