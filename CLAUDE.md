@@ -32,11 +32,11 @@ inspect the JSON lines in `<tool>/out/`.
 
 ## CI/CD
 
-`.github/workflows/docker-build.yml` runs on every push to `main`. It uses a matrix strategy to build all 9 tool images in parallel and pushes them to GHCR as `ghcr.io/samma-io/detect-<tool-name>:latest` and `ghcr.io/samma-io/detect-<tool-name>:sha-<short-sha>`.
+`.github/workflows/docker-build.yml` runs on every push to `main`. It uses a matrix strategy to build all 10 tool images in parallel and pushes them to GHCR as `ghcr.io/samma-io/detect-<tool-name>:latest` and `ghcr.io/samma-io/detect-<tool-name>:sha-<short-sha>`.
 
 The workflow authenticates to GHCR using the automatic `GITHUB_TOKEN`; no secrets need to be configured. `latest` is pushed only from `main` (a `workflow_dispatch` run from another branch pushes the sha tag only).
 
-`.github/workflows/release.yaml` runs on tags `v*`: it checks that the tag equals `VERSION`, runs the unit tests, builds the nine images for linux/amd64 and linux/arm64 tagged `<version>` and `<version>-<short sha>` (never `latest`), and creates the GitHub release with every image's digest plus a `detect-<version>-images.txt` list. Releasing is: change `VERSION`, merge, push the tag. The operator chart pins these images with `scanners.detectTag`.
+`.github/workflows/release.yaml` runs on tags `v*`: it checks that the tag equals `VERSION`, runs the unit tests, builds the ten images for linux/amd64 and linux/arm64 tagged `<version>` and `<version>-<short sha>` (never `latest`), and creates the GitHub release with every image's digest plus a `detect-<version>-images.txt` list. Releasing is: change `VERSION`, merge, push the tag. The operator chart pins these images with `scanners.detectTag`.
 
 ## Architecture
 
@@ -79,7 +79,7 @@ Environment variable → `config.yaml` section for that tool → built-in defaul
 `samma_finding.config.setting()`; a blank variable or a null key counts as unset. A port follows
 its scheme: `config.endpoint()` resolves `(https, port)` together, uses the file's `port` only when
 the file's `https` names the scheme in effect, and defaults to 443 under HTTPS and 80 otherwise, so
-`HTTPS=True` without `PORT` connects to 443 (`http-headers-scanner`, `http-redirect-scanner`,
+`HTTPS=True` without `PORT` connects to 443 (`http-headers-scanner`, `http-redirect-scanner`, `http-cookies-scanner`,
 `waf-scanner`; `tls-scanner` is always TLS and takes `PORT` > `config.yaml` > 443).
 
 `config.yaml` lives at the repo root and is copied into every image at `/config.yaml`. `scan.py` loads it with a relative path (`../../config.yaml` from `/code/`).
@@ -96,7 +96,7 @@ Each tool's `manifest/` directory contains two files with identical structure:
 - `job.yaml` — one-off `batch/v1 Job`
 - `cron.yaml` — `batch/v1 CronJob`
 
-Both embed the Filebeat config and liveness script as ConfigMaps in the same file (multi-doc YAML). ConfigMap names are suffixed per tool (`-ps`, `-tr`, `-tls`, `-hh`, `-dns`, `-ssh`, `-whois`, `-hr`) to avoid collisions in the `samma-io` namespace.
+Both embed the Filebeat config and liveness script as ConfigMaps in the same file (multi-doc YAML). ConfigMap names are suffixed per tool (`-ps`, `-tr`, `-tls`, `-hh`, `-dns`, `-ssh`, `-whois`, `-hr`, `-ck`) to avoid collisions in the `samma-io` namespace.
 
 ## Adding a new tool
 

@@ -35,6 +35,7 @@ jobs:
           - ssh-banner-scanner
           - whois-scanner
           - http-redirect-scanner
+          - http-cookies-scanner
           - waf-scanner
 
     steps:

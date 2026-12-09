@@ -34,11 +34,11 @@ class CatalogueTest(unittest.TestCase):
             self.assertEqual(dead, set(), "%s catalogue has entries the scanner never emits" % scanner)
 
     def test_prefixes_are_unique_and_namespaced(self):
-        prefixes = [catalog.prefix_for(s) for s in helpers.SCANNERS]
+        prefixes = [p for s in helpers.SCANNERS for p in catalog.prefixes_for(s)]
         self.assertEqual(len(set(prefixes)), len(prefixes))
         for scanner in helpers.SCANNERS:
             for check_id in catalog.for_scanner(scanner):
-                self.assertTrue(check_id.startswith(catalog.prefix_for(scanner)), check_id)
+                self.assertTrue(check_id.startswith(catalog.prefixes_for(scanner)), check_id)
                 self.assertTrue(schema.CHECK_ID_PATTERN.match(check_id), check_id)
 
     def test_severities_follow_the_agreed_rules(self):
@@ -51,6 +51,12 @@ class CatalogueTest(unittest.TestCase):
             ("http-headers-scanner", "SAMMA-HEADERS-CSP-MISSING"): "LOW",
             ("http-headers-scanner", "SAMMA-HEADERS-X-CONTENT-TYPE-OPTIONS-MISSING"): "LOW",
             ("http-redirect-scanner", "SAMMA-REDIRECT-HTTPS-MISSING"): "MEDIUM",
+            ("http-cookies-scanner", "SAMMA-COOKIES-NO-SECURE"): "MEDIUM",
+            ("http-cookies-scanner", "SAMMA-COOKIES-NO-HTTPONLY"): "LOW",
+            ("http-cookies-scanner", "SAMMA-COOKIES-NO-SAMESITE"): "LOW",
+            ("http-cookies-scanner", "SAMMA-CORS-WILDCARD-CREDENTIALS"): "HIGH",
+            ("http-cookies-scanner", "SAMMA-CORS-REFLECTED-ORIGIN"): "MEDIUM",
+            ("http-cookies-scanner", "SAMMA-COOKIES-OBSERVED"): "INFO",
             ("port-scanner", "SAMMA-PORT-OPEN-ADMIN"): "HIGH",
             ("port-scanner", "SAMMA-PORT-OPEN"): "INFO",
             ("ssh-banner-scanner", "SAMMA-SSH-VERSION-OUTDATED"): "MEDIUM",
