@@ -20,7 +20,7 @@ Images are published to `ghcr.io/samma-io/detect-<tool-name>`: tagged `latest` o
 | `http-cookies-scanner` | Cookie flags (Secure, HttpOnly, SameSite) and the CORS answer to a foreign Origin | Catching cookies a browser will leak and CORS that trusts any site, without ever recording a cookie value |
 | `port-scanner` | Open TCP ports (default 80, 443, 8080, 8443) | Spotting services that should not be exposed |
 | `ssh-banner-scanner` | SSH banner and software version | Finding outdated SSH servers |
-| `dns-scanner` | A, AAAA, MX and TXT records | Tracking DNS changes and dangling records |
+| `dns-scanner` | A, AAAA, MX and TXT records, plus SPF, DMARC, DKIM selectors, CAA, DNSSEC and dangling CNAMEs | Tracking DNS changes, mail spoofing exposure and subdomain takeover |
 | `whois-scanner` | Registrar, creation and expiry dates, name servers | Domain expiry and ownership changes |
 | `traceroute-scanner` | Network path, hop by hop | Seeing how a target is reached, and when that changes |
 | `waf-scanner` | WAF or CDN fingerprints and three probe requests | Knowing which edge protection fronts a host, if any |
@@ -212,6 +212,24 @@ Values are judged as well: CSP `script-src`/`default-src` with `'unsafe-inline'`
 TARGET=example.com RECORD_TYPES=A,MX,TXT docker compose -f dns-scanner/docker-compose.yaml up
 ```
 
+Beyond the inventory, the scanner runs DNS hygiene checks against the target name only (plus the
+direct CNAME targets of the target and its `www` label), capped at 30 extra queries, each with a 5 s
+timeout. A query that errors is "unknown" and never a finding. IP targets skip all of them.
+
+- **Mail (SPF, DMARC, DKIM)** runs only when the name has a real MX (not the null MX `0 .`) or an
+  SPF record, so web-only names stay quiet. SPF missing needs an MX. SPF `+all`/`?all` is MEDIUM; more
+  than 10 lookups is LOW (counted on the top-level record only, includes are not followed because
+  that would query other domains). DMARC missing is MEDIUM, `p=none` and an invalid record are LOW.
+  DKIM probes the selectors `default`, `google`, `selector1`, `selector2`, `k1`, `mail`: a found
+  selector is INFO, an RSA key under 1024 bits is MEDIUM, and a selector that is not found is never
+  a finding.
+- **CAA and DNSSEC** missing findings are only raised for names with two labels (an apex
+  heuristic without a public-suffix list), because subdomains inherit CAA from their zone. CAA
+  present is INFO anywhere. DNSSEC not signed (no DNSKEY and no DS) is INFO: adoption is optional.
+- **Dangling CNAME**: a CNAME on the target or `www` whose target is NXDOMAIN is HIGH (possible
+  subdomain takeover); the same with a known takeover-prone provider suffix has its own HIGH id;
+  a CNAME that resolves is INFO.
+
 ### ssh-banner-scanner
 
 | Variable | Default | Description |
@@ -394,6 +412,20 @@ are fixed per check id; when the same observation deserves different severities 
 |---|---|---|---|
 | `dns-scanner` | `SAMMA-DNS-RECORDS` | INFO | DNS records observed |
 | `dns-scanner` | `SAMMA-DNS-NXDOMAIN` | LOW | DNS name does not exist |
+| `dns-scanner` | `SAMMA-DNS-SPF-MISSING` | MEDIUM | Mail-enabled domain has no SPF record |
+| `dns-scanner` | `SAMMA-DNS-SPF-PERMISSIVE` | MEDIUM | SPF record allows any sender |
+| `dns-scanner` | `SAMMA-DNS-SPF-TOO-MANY-LOOKUPS` | LOW | SPF record exceeds the 10 DNS lookup limit |
+| `dns-scanner` | `SAMMA-DNS-DMARC-MISSING` | MEDIUM | Mail-enabled domain has no DMARC record |
+| `dns-scanner` | `SAMMA-DNS-DMARC-POLICY-NONE` | LOW | DMARC policy is p=none |
+| `dns-scanner` | `SAMMA-DNS-DMARC-INVALID` | LOW | DMARC record is invalid |
+| `dns-scanner` | `SAMMA-DNS-DKIM-FOUND` | INFO | DKIM selector found |
+| `dns-scanner` | `SAMMA-DNS-DKIM-WEAK-KEY` | MEDIUM | DKIM RSA key shorter than 1024 bits |
+| `dns-scanner` | `SAMMA-DNS-CAA-MISSING` | LOW | No CAA record |
+| `dns-scanner` | `SAMMA-DNS-CAA-PRESENT` | INFO | CAA record present |
+| `dns-scanner` | `SAMMA-DNS-DNSSEC-NOT-SIGNED` | INFO | Domain is not DNSSEC signed |
+| `dns-scanner` | `SAMMA-DNS-CNAME-DANGLING` | HIGH | CNAME points to a name that does not exist |
+| `dns-scanner` | `SAMMA-DNS-CNAME-TAKEOVER-PRONE` | HIGH | CNAME to a takeover-prone provider that no longer resolves |
+| `dns-scanner` | `SAMMA-DNS-CNAME-RECORD` | INFO | CNAME record observed |
 | `http-headers-scanner` | `SAMMA-HEADERS-HSTS-MISSING` | MEDIUM | Strict-Transport-Security header is missing |
 | `http-headers-scanner` | `SAMMA-HEADERS-CSP-MISSING` | LOW | Content-Security-Policy header is missing |
 | `http-headers-scanner` | `SAMMA-HEADERS-X-CONTENT-TYPE-OPTIONS-MISSING` | LOW | X-Content-Type-Options header is missing |
