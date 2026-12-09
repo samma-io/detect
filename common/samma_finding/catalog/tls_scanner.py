@@ -1,5 +1,7 @@
-"""Checks for tls-scanner. The scanner makes one handshake with a default
-client, so a protocol or cipher finding describes what was negotiated."""
+"""Checks for tls-scanner. The scanner makes a default handshake, then probes
+each protocol version from TLS 1.0 to 1.3 and lists the cipher suites the
+server accepts for each, so a protocol or cipher finding describes what the
+server accepts, not only what one client negotiates."""
 
 PREFIX = "SAMMA-TLS-"
 
@@ -8,6 +10,8 @@ DEPRECATED_PROTOCOLS = ("SSLv2", "SSLv3", "TLSv1", "TLSv1.1")
 WEAK_CIPHER_TOKENS = ("RC4", "RC2", "DES", "3DES", "NULL", "EXP", "EXPORT", "MD5",
                       "ADH", "AECDH", "ANON")
 EXPIRY_WARNING_DAYS = 14
+# Smallest acceptable public key: RSA bits, EC curve bits.
+MIN_KEY_BITS = {"RSA": 2048, "EC": 224}
 
 _TLS_CHEAT_SHEET = "https://cheatsheetseries.owasp.org/cheatsheets/Transport_Layer_Security_Cheat_Sheet.html"
 
@@ -55,6 +59,41 @@ CHECKS = {
                        "subject alternative names match the hostname, with the full "
                        "intermediate chain.",
         "references": [_TLS_CHEAT_SHEET],
+    },
+    "SAMMA-TLS-SAN-MISMATCH": {
+        "severity": "HIGH",
+        "title": "TLS certificate does not name the host",
+        "remediation": "Issue a certificate whose subject alternative names include "
+                       "the hostname (or IP address) clients connect to.",
+        "references": ["https://datatracker.ietf.org/doc/html/rfc6125", _TLS_CHEAT_SHEET],
+    },
+    "SAMMA-TLS-KEY-WEAK": {
+        "severity": "HIGH",
+        "title": "TLS certificate public key is too small",
+        "remediation": "Reissue the certificate with an RSA key of at least 2048 bits "
+                       "or an elliptic-curve key of P-256 or larger.",
+        "references": ["https://www.keylength.com/", _TLS_CHEAT_SHEET],
+    },
+    "SAMMA-TLS-NO-PFS": {
+        "severity": "LOW",
+        "title": "Cipher suites without forward secrecy are accepted",
+        "remediation": "Remove static RSA key exchange suites and keep only ECDHE or "
+                       "DHE suites (TLS 1.3 always has forward secrecy).",
+        "references": [_TLS_CHEAT_SHEET],
+    },
+    "SAMMA-TLS-NO-TLS13": {
+        "severity": "LOW",
+        "title": "TLS 1.3 is not supported",
+        "remediation": "Enable TLS 1.3 in the server or ingress controller alongside "
+                       "TLS 1.2.",
+        "references": ["https://datatracker.ietf.org/doc/html/rfc8446", _TLS_CHEAT_SHEET],
+    },
+    "SAMMA-TLS-SUPPORTED": {
+        "severity": "INFO",
+        "title": "TLS protocol versions and cipher suites accepted",
+        "remediation": "No action is needed. This record keeps the inventory of "
+                       "protocol versions and the cipher suites accepted for each.",
+        "references": [],
     },
     "SAMMA-TLS-CERTIFICATE": {
         "severity": "INFO",

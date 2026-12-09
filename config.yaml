@@ -25,6 +25,8 @@ tls-scanner:
   port: 443
   timeout: 5
   verify_cert: true
+  enumerate: true   # probe each protocol version and list accepted cipher suites
+  max_probes: 100   # handshake budget for that survey
 
 http-headers-scanner:
   port: 80
