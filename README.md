@@ -14,7 +14,7 @@ Images are published to `ghcr.io/samma-io/detect-<tool-name>`: tagged `latest` o
 
 | Scanner | What it checks | Use it for |
 |---|---|---|
-| `tls-scanner` | Certificate validity, expiry and days left, issuer, protocol, cipher | Catching expiring or invalid certificates and old TLS versions |
+| `tls-scanner` | Certificate validity, expiry, key size, name match (SAN), plus a survey of the protocol versions and cipher suites the server accepts (TLS 1.3, forward secrecy, weak suites) | Catching expiring or invalid certificates, weak keys and old or weak TLS configuration |
 | `http-headers-scanner` | Security headers: HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, X-XSS-Protection | OWASP secure-headers hygiene on every web endpoint |
 | `http-redirect-scanner` | Full redirect chain, hop by hop | Making sure HTTP goes to HTTPS and nothing redirects somewhere unexpected |
 | `http-cookies-scanner` | Cookie flags (Secure, HttpOnly, SameSite) and the CORS answer to a foreign Origin | Catching cookies a browser will leak and CORS that trusts any site, without ever recording a cookie value |
@@ -181,6 +181,16 @@ TARGET=8.8.8.8 MAX_HOPS=15 docker compose -f traceroute-scanner/docker-compose.y
 | `PORT` | `443` | TLS port |
 | `TIMEOUT` | `5` | Connection timeout (seconds) |
 | `VERIFY_CERT` | `True` | Validate certificate chain |
+| `ENUMERATE` | `True` | Probe TLS 1.0 to 1.3 one by one and list the accepted cipher suites |
+| `MAX_PROBES` | `100` | Handshake budget for that survey (a server accepting N suites costs N+1) |
+
+The survey uses only the Python standard library (`ssl`): each probe is a plain handshake pinned to
+one version, and for TLS 1.2 and older every suite the server picks is removed from the next offer
+until it refuses. The certificate key size and subject alternative names are read with a small
+built-in DER reader. It sends no client certificate and exploits nothing. Not covered: Heartbleed
+and ROBOT, which need raw TLS records the `ssl` module cannot send, and SSLv3/SSLv2, which current
+OpenSSL cannot offer; a version this client cannot test is reported as unknown, never as a finding.
+sslyze (AGPL-3.0) and testssl.sh (GPL-2.0) were evaluated and not shipped, for licence reasons.
 
 ```bash
 TARGET=example.com VERIFY_CERT=False docker compose -f tls-scanner/docker-compose.yaml up
@@ -462,6 +472,11 @@ are fixed per check id; when the same observation deserves different severities 
 | `tls-scanner` | `SAMMA-TLS-CERT-EXPIRED` | HIGH | TLS certificate has expired |
 | `tls-scanner` | `SAMMA-TLS-CERT-EXPIRING` | MEDIUM | TLS certificate expires within 14 days |
 | `tls-scanner` | `SAMMA-TLS-CERT-INVALID` | HIGH | TLS certificate failed verification |
+| `tls-scanner` | `SAMMA-TLS-SAN-MISMATCH` | HIGH | TLS certificate does not name the host |
+| `tls-scanner` | `SAMMA-TLS-KEY-WEAK` | HIGH | TLS certificate public key is too small |
+| `tls-scanner` | `SAMMA-TLS-NO-PFS` | LOW | Cipher suites without forward secrecy are accepted |
+| `tls-scanner` | `SAMMA-TLS-NO-TLS13` | LOW | TLS 1.3 is not supported |
+| `tls-scanner` | `SAMMA-TLS-SUPPORTED` | INFO | TLS protocol versions and cipher suites accepted |
 | `tls-scanner` | `SAMMA-TLS-CERTIFICATE` | INFO | TLS certificate observed |
 | `traceroute-scanner` | `SAMMA-TRACEROUTE-PATH` | INFO | Network path observed |
 | `waf-scanner` | `SAMMA-WAF-DETECTED` | INFO | Web application firewall or CDN detected |

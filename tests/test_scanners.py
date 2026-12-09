@@ -155,6 +155,170 @@ class TlsScannerTest(unittest.TestCase):
         opts = self.mod.settings({"VERIFY_CERT": "false", "PORT": "8443"}, cfg={})
         self.assertEqual((opts["port"], opts["verify_cert"], opts["timeout"]), (8443, False, 5.0))
 
+    # -- cipher survey and modern checks ------------------------------------
+
+    def survey(self, **supported):
+        base = {"TLSv1": [], "TLSv1.1": [], "TLSv1.2": ["ECDHE-RSA-AES128-GCM-SHA256"],
+                "TLSv1.3": ["TLS_AES_256_GCM_SHA384"]}
+        base.update(supported)
+        return base
+
+    def test_clean_survey_only_adds_the_inventory(self):
+        ids = [f[0] for f in self.mod.classify(self.obs(supported=self.survey(),
+                                                        key={"type": "RSA", "bits": 2048}))]
+        self.assertEqual(ids, ["SAMMA-TLS-CERTIFICATE", "SAMMA-TLS-SUPPORTED"])
+
+    def test_old_protocols_accepted_beyond_the_negotiated_one(self):
+        found = dict(self.mod.classify(self.obs(supported=self.survey(
+            **{"TLSv1": ["AES128-SHA"], "TLSv1.1": ["AES128-SHA"]}))))
+        self.assertEqual(found["SAMMA-TLS-PROTOCOL-DEPRECATED"], "server accepts TLSv1, TLSv1.1")
+
+    def test_weak_ciphers_from_any_version(self):
+        found = dict(self.mod.classify(self.obs(supported=self.survey(
+            **{"TLSv1.2": ["ECDHE-RSA-AES128-GCM-SHA256", "DES-CBC3-SHA", "RC4-SHA"]}))))
+        self.assertEqual(found["SAMMA-TLS-CIPHER-WEAK"],
+                         "server accepts weak cipher suites: DES-CBC3-SHA, RC4-SHA")
+
+    def test_no_forward_secrecy(self):
+        self.assertTrue(self.mod.has_forward_secrecy("ECDHE-RSA-AES128-GCM-SHA256"))
+        self.assertTrue(self.mod.has_forward_secrecy("DHE-RSA-AES256-SHA"))
+        self.assertTrue(self.mod.has_forward_secrecy("TLS_CHACHA20_POLY1305_SHA256"))
+        self.assertFalse(self.mod.has_forward_secrecy("AES256-GCM-SHA384"))
+        found = dict(self.mod.classify(self.obs(supported=self.survey(
+            **{"TLSv1.2": ["ECDHE-RSA-AES128-GCM-SHA256", "AES128-GCM-SHA256"]}))))
+        self.assertEqual(found["SAMMA-TLS-NO-PFS"], "accepted without forward secrecy: AES128-GCM-SHA256")
+
+    def test_no_tls13(self):
+        found = dict(self.mod.classify(self.obs(protocol="TLSv1.2", cipher="ECDHE-RSA-AES128-GCM-SHA256",
+                                                supported=self.survey(**{"TLSv1.3": []}))))
+        self.assertIn("SAMMA-TLS-NO-TLS13", found)
+
+    def test_tls13_untested_is_not_a_finding(self):
+        supported = self.survey()
+        del supported["TLSv1.3"]  # this client could not test it
+        self.assertNotIn("SAMMA-TLS-NO-TLS13", dict(self.mod.classify(self.obs(supported=supported))))
+
+    def test_weak_key(self):
+        weak = dict(self.mod.classify(self.obs(key={"type": "RSA", "bits": 1024})))
+        self.assertEqual(weak["SAMMA-TLS-KEY-WEAK"], "RSA key of 1024 bits (minimum 2048)")
+        self.assertIn("SAMMA-TLS-KEY-WEAK", dict(self.mod.classify(self.obs(key={"type": "EC", "bits": 192}))))
+        for key in ({"type": "RSA", "bits": 2048}, {"type": "EC", "bits": 256},
+                    {"type": "Ed25519", "bits": 256}):
+            self.assertNotIn("SAMMA-TLS-KEY-WEAK", dict(self.mod.classify(self.obs(key=key))))
+
+    def test_san_mismatch_replaces_the_generic_invalid_finding(self):
+        found = dict(self.mod.classify(self.obs(
+            hostname_mismatch="certificate names a.example.org, not example.com")))
+        self.assertEqual(found["SAMMA-TLS-SAN-MISMATCH"], "certificate names a.example.org, not example.com")
+        via_error = dict(self.mod.classify(self.obs(
+            protocol=None, cipher=None, cert=None,
+            verify_error="Hostname mismatch, certificate is not valid for 'example.com'.")))
+        self.assertEqual(list(via_error), ["SAMMA-TLS-SAN-MISMATCH"])
+
+    def test_hostname_matching(self):
+        from samma_finding import certparse
+        parsed = {"dns_names": ["example.com", "*.example.org"], "ip_names": ["192.0.2.5"]}
+        for host, ok in (("example.com", True), ("EXAMPLE.com.", True), ("www.example.com", False),
+                         ("a.example.org", True), ("a.b.example.org", False), ("example.org", False),
+                         ("192.0.2.5", True), ("192.0.2.6", False)):
+            self.assertEqual(certparse.matches_host(host, parsed), ok, host)
+        only_cn = {"dns_names": [], "ip_names": []}
+        self.assertTrue(certparse.matches_host("example.com", only_cn, "Example.com"))
+        self.assertFalse(certparse.matches_host("example.com", {"dns_names": ["other.test"], "ip_names": []},
+                                                "example.com"))
+
+    def test_der_reader_on_a_generated_certificate(self):
+        import shutil
+        import subprocess
+        import tempfile
+        from samma_finding import certparse
+        if not shutil.which("openssl"):
+            self.skipTest("openssl not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            for alg, extra, expect in (("rsa:1024", [], ("RSA", 1024)),
+                                       ("ec", ["-pkeyopt", "ec_paramgen_curve:prime256v1"], ("EC", 256))):
+                key, crt = tmp + "/k.pem", tmp + "/c.pem"
+                keyargs = ["-newkey", alg] + (["-pkeyopt"] + [extra[1]] if extra else [])
+                subprocess.run(["openssl", "req", "-x509", "-nodes", "-keyout", key, "-out", crt,
+                                "-days", "2", "-subj", "/CN=host.example.com",
+                                "-addext", "subjectAltName=DNS:host.example.com,DNS:*.example.org,IP:192.0.2.5"]
+                               + keyargs, check=True, capture_output=True)
+                der = subprocess.run(["openssl", "x509", "-in", crt, "-outform", "DER"],
+                                     check=True, capture_output=True).stdout
+                parsed = certparse.parse(der)
+                self.assertEqual((parsed["key_type"], parsed["key_bits"]), expect)
+                self.assertEqual(parsed["dns_names"], ["host.example.com", "*.example.org"])
+                self.assertEqual(parsed["ip_names"], ["192.0.2.5"])
+        self.assertIsNone(certparse.parse(b"\x30\x03garbage"))
+        self.assertIsNone(certparse.parse(b""))
+
+    def test_cipher_enumeration_removes_each_accepted_suite(self):
+        server = {"TLSv1.2": ["A-ONE", "B-TWO", "C-THREE"], "TLSv1": ["A-ONE"]}
+        offers = []
+
+        def fake_probe(target, opts, version, ciphers, connect):
+            name = {ssl_v: n for n, ssl_v in self.mod.PROBE_VERSIONS}[version]
+            offers.append((name, ciphers))
+            if name == "TLSv1.1":
+                raise self.mod.ProbeUnavailable("not testable here")
+            remaining = [c for c in server.get(name, []) if "!" + c not in ciphers]
+            if name == "TLSv1.3":
+                return None
+            return remaining[0] if remaining else None
+
+        supported, truncated = self.mod.enumerate_ciphers("example.com", {"max_probes": 50}, fake_probe)
+        self.assertEqual(supported, {"TLSv1.3": [], "TLSv1.2": ["A-ONE", "B-TWO", "C-THREE"],
+                                     "TLSv1": ["A-ONE"]})
+        self.assertFalse(truncated)
+        self.assertNotIn("TLSv1.1", supported)
+        self.assertTrue(offers[-1][1].endswith(":!A-ONE"))
+
+    def test_probe_budget_is_respected_and_tls13_goes_first(self):
+        calls = []
+
+        def endless(target, opts, version, ciphers, connect):
+            calls.append(version)
+            return "C%d" % len(calls)
+
+        supported, truncated = self.mod.enumerate_ciphers("example.com", {"max_probes": 4}, endless)
+        self.assertEqual(len(calls), 4)
+        self.assertTrue(truncated)
+        self.assertIn("TLSv1.3", supported)
+
+    def test_scan_end_to_end_with_canned_survey(self):
+        class Used(object):
+            def describe(self):
+                return {"address": "192.0.2.1", "family": "ipv4"}
+
+        def fake_probe(target, opts, version, ciphers, connect):
+            if version.name == "TLSv1_2" and "!AES128-SHA" not in ciphers:
+                return "AES128-SHA"
+            return None
+
+        def fake_handshake(target, opts, connect):
+            return (self.obs(protocol="TLSv1.2", cipher="AES128-SHA", key={"type": "RSA", "bits": 1024},
+                             hostname_mismatch="certificate names other.test, not example.com"),
+                    {"host": target, "type": "TLSScan"})
+
+        original = self.mod.handshake
+        self.mod.handshake = fake_handshake
+        try:
+            opts = {"port": 443, "timeout": 1, "verify_cert": True, "enumerate": True, "max_probes": 20}
+            code, findings, body = execute("tls-scanner", lambda run: self.mod.scan(
+                run, opts, connect=None, probe_=fake_probe))
+        finally:
+            self.mod.handshake = original
+        ids = {f["checkId"] for f in findings}
+        self.assertEqual(code, 0)
+        self.assertTrue({"SAMMA-TLS-NO-TLS13", "SAMMA-TLS-NO-PFS", "SAMMA-TLS-KEY-WEAK",
+                         "SAMMA-TLS-SAN-MISMATCH", "SAMMA-TLS-SUPPORTED"} <= ids, ids)
+        self.assertNotIn("password", str(findings).lower())
+
+    def test_survey_can_be_switched_off(self):
+        opts = self.mod.settings({"ENUMERATE": "false", "MAX_PROBES": "7"}, cfg={})
+        self.assertEqual((opts["enumerate"], opts["max_probes"]), (False, 7))
+        self.assertEqual(self.mod.settings({}, cfg={})["enumerate"], True)
+
 
 class HttpHeadersScannerTest(unittest.TestCase):
     def setUp(self):
