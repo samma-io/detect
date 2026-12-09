@@ -187,6 +187,7 @@ class HttpHeadersScannerTest(unittest.TestCase):
     def test_all_set_is_inventory_only(self):
         headers = {h: "x" for h in self.mod.SECURITY_HEADERS}
         headers["x-xss-protection"] = "0"
+        headers["strict-transport-security"] = "max-age=31536000; includeSubDomains"
         findings = self.mod.classify(headers, https=True, status_code=200)
         self.assertEqual([f[0] for f in findings], ["SAMMA-HEADERS-OBSERVED"])
         self.assertIn("missing: none", findings[0][1])
@@ -196,7 +197,8 @@ class HttpHeadersScannerTest(unittest.TestCase):
         opts = {"https": True, "port": 443, "timeout": 1}
         code, findings, _body = execute(
             "http-headers-scanner",
-            lambda run: self.mod.scan(run, opts, fetch_=lambda target, o: (200, headers)))
+            lambda run: self.mod.scan(run, opts, fetch_=lambda target, o: (200, headers, None),
+                                      head_=lambda *a: (404, {}, None)))
         self.assertEqual(code, 0)
         by_id = {f["checkId"]: f for f in findings}
         csp = by_id["SAMMA-HEADERS-CSP-MISSING"]
@@ -207,6 +209,129 @@ class HttpHeadersScannerTest(unittest.TestCase):
         observed = by_id["SAMMA-HEADERS-OBSERVED"]
         self.assertEqual(observed["raw"]["headers"]["x-frame-options"], "DENY")
         self.assertIn("present: strict-transport-security=max-age=31536000", observed["evidence"])
+
+    def ids(self, headers, https=True):
+        return [f[0] for f in self.mod.classify_values(headers, https)]
+
+    def test_weak_csp(self):
+        for csp in ("script-src 'self' 'unsafe-inline'", "default-src * ", "default-src 'self' data:",
+                    "script-src 'unsafe-eval' https://a.example"):
+            self.assertEqual(self.ids({"content-security-policy": csp}), ["SAMMA-HEADERS-CSP-WEAK"], csp)
+
+    def test_strong_csp_is_not_flagged(self):
+        for csp in ("default-src 'self'; img-src * data:", "script-src 'self' *.example.com",
+                    "script-src 'nonce-abc' 'unsafe-inline'", "script-src 'unsafe-inline' 'strict-dynamic'",
+                    "script-src 'self'; style-src 'unsafe-inline'"):
+            self.assertEqual(self.ids({"content-security-policy": csp}), [], csp)
+
+    def test_script_src_overrides_default_src(self):
+        csp = "default-src *; script-src 'self'"
+        self.assertEqual(self.ids({"content-security-policy": csp}), [])
+
+    def test_hsts_values(self):
+        short = self.ids({"strict-transport-security": "max-age=300; includeSubDomains"})
+        self.assertEqual(short, ["SAMMA-HEADERS-HSTS-MAX-AGE-SHORT"])
+        self.assertEqual(self.ids({"strict-transport-security": "max-age=15552000"}),
+                         ["SAMMA-HEADERS-HSTS-INCLUDE-SUBDOMAINS-MISSING"])
+        self.assertEqual(self.ids({"strict-transport-security": "max-age=31536000; includeSubDomains; preload"}), [])
+        self.assertEqual(self.ids({"strict-transport-security": "garbage; includeSubDomains"}),
+                         ["SAMMA-HEADERS-HSTS-MAX-AGE-SHORT"])
+        self.assertEqual(self.ids({"strict-transport-security": "max-age=1"}, https=False), [])
+
+    def test_hsts_parsing(self):
+        self.assertEqual(self.mod.classify_hsts('Max-Age="600"; includesubdomains'), (600, True))
+        self.assertEqual(self.mod.classify_hsts("preload"), (None, False))
+
+    def test_referrer_policy(self):
+        for value, flagged in (("unsafe-url", True), ("no-referrer-when-downgrade", True),
+                               ("no-referrer, unsafe-url", True), ("unsafe-url, same-origin", False),
+                               ("strict-origin-when-cross-origin", False), ("no-referrer", False)):
+            expected = ["SAMMA-HEADERS-REFERRER-POLICY-PERMISSIVE"] if flagged else []
+            self.assertEqual(self.ids({"referrer-policy": value}), expected, value)
+
+    def test_version_disclosure(self):
+        self.assertEqual(self.ids({"server": "nginx/1.18.0 (Ubuntu)"}), ["SAMMA-HEADERS-SERVER-VERSION-DISCLOSED"])
+        self.assertEqual(self.ids({"server": "Microsoft-IIS/10.0"}), ["SAMMA-HEADERS-SERVER-VERSION-DISCLOSED"])
+        self.assertEqual(self.ids({"x-powered-by": "PHP/7.4.3"}), ["SAMMA-HEADERS-X-POWERED-BY-DISCLOSED"])
+        self.assertEqual(self.ids({"x-powered-by": "PHP 8.1"}), ["SAMMA-HEADERS-X-POWERED-BY-DISCLOSED"])
+        for value in ("nginx", "Express", "cloudflare", "ASP.NET"):
+            self.assertEqual(self.ids({"server": value, "x-powered-by": value}), [], value)
+
+    def test_summary_can_be_left_out(self):
+        findings = self.mod.classify({}, https=False, status_code=200, summary=False)
+        self.assertNotIn("SAMMA-HEADERS-OBSERVED", [f[0] for f in findings])
+
+    def test_next_hop(self):
+        hop = self.mod.next_hop
+        self.assertEqual(hop("a.test", False, 80, "/login", "https://a.test/signin?x=1"), (True, 443, "/signin?x=1"))
+        self.assertEqual(hop("a.test", True, 443, "/login", "/sso"), (True, 443, "/sso"))
+        self.assertEqual(hop("a.test", True, 443, "/a/b", "c"), (True, 443, "/a/c"))
+        self.assertEqual(hop("a.test", True, 8443, "/", "//A.test:9000/x"), (True, 8443, "/x"))
+        self.assertIsNone(hop("a.test", True, 443, "/", "https://other.test/"))
+        self.assertIsNone(hop("a.test", True, 443, "/", "ftp://a.test/"))
+
+    def test_probe_follows_redirects_and_stops(self):
+        calls = []
+
+        def head(target, https, port, path, timeout):
+            calls.append((https, port, path))
+            if path == "/login":
+                return 302, {}, "https://example.com/sso"
+            return 200, {"server": "x"}, None
+        opts = {"https": False, "port": 80, "timeout": 1}
+        final, used = self.mod.probe("example.com", opts, "/login", 5, head=head)
+        self.assertEqual((final[2:], used), ((True, 443, "/sso"), 2))
+        self.assertEqual(calls, [(False, 80, "/login"), (True, 443, "/sso")])
+
+        loop = lambda *a: (302, {}, "/login")
+        final, used = self.mod.probe("example.com", opts, "/login", 50, head=loop)
+        self.assertEqual((final, used), (None, self.mod.MAX_REDIRECTS + 1))
+        away = lambda *a: (302, {}, "https://elsewhere.test/")
+        self.assertEqual(self.mod.probe("example.com", opts, "/login", 5, head=away), (None, 1))
+        self.assertEqual(self.mod.probe("example.com", opts, "/login", 0, head=head), (None, 0))
+
+    def test_scan_checks_extra_paths_and_caps_requests(self):
+        count = []
+
+        def head(target, https, port, path, timeout):
+            count.append(path)
+            if path == "/login":
+                return 200, {"server": "nginx/1.2.3", "x-content-type-options": "nosniff"}, None
+            if path == "/api":
+                return 404, {}, None
+            return 302, {}, "/api"
+        opts = {"https": True, "port": 443, "timeout": 1}
+        code, findings, _b = execute(
+            "http-headers-scanner",
+            lambda run: self.mod.scan(run, opts, fetch_=lambda t, o: (200, {}, None), head_=head))
+        self.assertEqual(code, 0)
+        login = [f for f in findings if f["raw"].get("path") == "/login"]
+        self.assertIn("SAMMA-HEADERS-SERVER-VERSION-DISCLOSED", [f["checkId"] for f in login])
+        self.assertNotIn("SAMMA-HEADERS-OBSERVED", [f["checkId"] for f in login])
+        self.assertTrue(all(f["evidence"].startswith("/login ") for f in login))
+        self.assertEqual(login[0]["endpoint"], {"host": "example.com", "port": 443, "scheme": "https"})
+        self.assertFalse([f for f in findings if f["raw"].get("path") == "/api"])  # 404 is not judged
+        self.assertLessEqual(len(count) + 1, self.mod.MAX_REQUESTS)
+
+    def test_extra_path_ending_on_the_root_is_not_checked_twice(self):
+        head = lambda target, https, port, path, timeout: (301, {}, "/") if path != "/" else (200, {}, None)
+        opts = {"https": True, "port": 443, "timeout": 1}
+        _c, findings, _b = execute(
+            "http-headers-scanner",
+            lambda run: self.mod.scan(run, opts, fetch_=lambda t, o: (200, {}, None), head_=head))
+        self.assertEqual({f["raw"]["path"] for f in findings}, {"/"})
+
+    def test_redirect_to_another_port_reports_that_endpoint(self):
+        head = lambda target, https, port, path, timeout: (
+            (302, {}, "https://example.com:8443/x") if port != 8443 else (200, {}, None))
+        opts = {"https": False, "port": 80, "timeout": 1}
+        _c, findings, _b = execute(
+            "http-headers-scanner",
+            lambda run: self.mod.scan(run, opts, fetch_=lambda t, o: (200, {}, None), head_=head))
+        extra = [f for f in findings if f["raw"]["path"] == "/x"]
+        self.assertTrue(extra)
+        self.assertEqual(extra[0]["endpoint"]["port"], 8443)
+        self.assertEqual(extra[0]["endpoint"]["scheme"], "https")
 
     def test_connection_error_is_a_failed_run(self):
         def fetch_(target, opts):
