@@ -64,4 +64,5 @@ external-resources-scanner:
   max_depth: 2
   timeout: 20
   total_timeout: 240
+  max_scripts: 60
   user_agent: "samma-io-external-resources-scanner/1.0"

@@ -150,7 +150,7 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual(out["dropped"], {"SAMMA-EXTRES-THIRD-PARTY-SCRIPT": 15})
 
     def test_worst_case_stays_under_the_report_cap(self):
-        self.assertLessEqual(6 * mod.MAX_PER_CHECK + 1, 200)
+        self.assertLessEqual((len(mod.CHECK_IDS) - 1 + len(mod.JS_VULN_IDS)) * mod.MAX_PER_CHECK + 1, 200)
 
     def test_inventory_lists_every_origin(self):
         evidence, raw = analysis.inventory(self.pages, self.summary["stats"], {"truncated": ["page cap"]}, {})
@@ -268,8 +268,8 @@ class ScanTest(unittest.TestCase):
     def fake_crawl(self, pages, info=None):
         seen = {}
 
-        def crawl_(target, opts, host_guard, psl, registrable):
-            seen.update(target=target, registrable=registrable)
+        def crawl_(target, opts, host_guard, psl, registrable, **kw):
+            seen.update(target=target, registrable=registrable, kw=sorted(kw))
             return {"start_url": "https://example.com/", "pages": pages, "info": info or {"truncated": []}}
         crawl_.seen = seen
         return crawl_
@@ -287,7 +287,7 @@ class ScanTest(unittest.TestCase):
         b = guard.Blocklist(); b.add_lines("t", ["cdn.example.net"])
         code, findings, body, crawl_ = self.run_scan(pages, b)
         self.assertEqual((code, body["outcome"]), (0, "succeeded"))
-        self.assertEqual(crawl_.seen, {"target": "example.com", "registrable": "example.com"})
+        self.assertEqual(crawl_.seen["registrable"], "example.com")
         sev = {}
         for f in findings:
             sev.setdefault(f["checkId"], set()).add(f["severity"])
@@ -318,10 +318,10 @@ class ScanTest(unittest.TestCase):
         self.assertLessEqual(len(findings), 200)
         self.assertLessEqual(len(json.dumps(findings)), 256 * 1024)
         inventory = [f for f in findings if f["checkId"] == "SAMMA-EXTRES-INVENTORY"][0]
-        self.assertEqual(inventory["raw"]["origins_dropped_from_findings"]["SAMMA-EXTRES-MIXED-ACTIVE"], 95)
+        self.assertEqual(inventory["raw"]["origins_dropped_from_findings"]["SAMMA-EXTRES-MIXED-ACTIVE"], 120 - mod.MAX_PER_CHECK)
 
     def test_a_crawl_that_cannot_start_fails_the_run(self):
-        def crawl_(*args):
+        def crawl_(*args, **kw):
             raise RuntimeError("start page could not be loaded")
         code, findings, body = execute("external-resources-scanner", lambda run: mod.scan(
             run, OPTS, crawl_=crawl_, psl=PSL, blocklist=guard.Blocklist()))

@@ -12,6 +12,15 @@ ARG PSL_SHA256=4d0a367574d89792bf8f3ec4b6b7cc5676fb8f4af21e796bb391a00bcbcdc503
 RUN python3 -c "import urllib.request; urllib.request.urlretrieve('https://raw.githubusercontent.com/publicsuffix/list/${PSL_COMMIT}/public_suffix_list.dat', '/psl.dat')" \
  && echo "${PSL_SHA256}  /psl.dat" | sha256sum -c -
 
+# The retire.js vulnerability repository (Apache-2.0, github.com/RetireJS/retire.js,
+# repository/jsrepository-v4.json) from a pinned commit, verified against a pinned
+# sha256. To update: pick a commit, download the file, run sha256sum, change both ARGs.
+FROM ${PYTHON_IMAGE} AS retire
+ARG RETIRE_COMMIT=d85a8a0ca29f81360362993101c5072ef7556a51
+ARG RETIRE_SHA256=3e8670a0e88503075d388de1fecd9ee207b35791b8cb8215dd5df58468711fe9
+RUN python3 -c "import urllib.request; urllib.request.urlretrieve('https://raw.githubusercontent.com/RetireJS/retire.js/${RETIRE_COMMIT}/repository/jsrepository-v4.json', '/jsrepository.json')" \
+ && echo "${RETIRE_SHA256}  /jsrepository.json" | sha256sum -c -
+
 FROM ${PYTHON_IMAGE}
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -34,6 +43,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
 COPY external-resources-scanner/code /code
 COPY external-resources-scanner/data /data
 COPY --from=psl /psl.dat /data/public_suffix_list.dat
+COPY --from=retire /jsrepository.json /data/jsrepository.json
 COPY common/samma_finding /code/samma_finding
 COPY VERSION /VERSION
 COPY config.yaml /config.yaml

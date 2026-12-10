@@ -56,4 +56,40 @@ CHECKS = {
                        "origin they load resources from.",
         "references": [],
     },
+    "SAMMA-EXTRES-JS-VULN-CRITICAL": {
+        "severity": "CRITICAL",
+        "title": "JavaScript library with a known critical vulnerability",
+        "remediation": "Update the library to a release that fixes the listed advisories, or "
+                       "remove it. The version is read from the script's URL or content, so "
+                       "confirm it on the page before acting. Libraries bundled into a larger "
+                       "file are only found when their banner or hash is intact.",
+        "references": ["https://github.com/RetireJS/retire.js"],
+    },
+    "SAMMA-EXTRES-JS-VULN-HIGH": {
+        "severity": "HIGH",
+        "title": "JavaScript library with a known high-severity vulnerability",
+        "remediation": "Update the library to a release that fixes the listed advisories, or "
+                       "remove it. The version is read from the script's URL or content, so "
+                       "confirm it on the page before acting. Libraries bundled into a larger "
+                       "file are only found when their banner or hash is intact.",
+        "references": ["https://github.com/RetireJS/retire.js"],
+    },
+    "SAMMA-EXTRES-JS-VULN-MEDIUM": {
+        "severity": "MEDIUM",
+        "title": "JavaScript library with a known medium-severity vulnerability",
+        "remediation": "Update the library to a release that fixes the listed advisories, or "
+                       "remove it. The version is read from the script's URL or content, so "
+                       "confirm it on the page before acting. Libraries bundled into a larger "
+                       "file are only found when their banner or hash is intact.",
+        "references": ["https://github.com/RetireJS/retire.js"],
+    },
+    "SAMMA-EXTRES-JS-VULN-LOW": {
+        "severity": "LOW",
+        "title": "JavaScript library with a known low-severity vulnerability",
+        "remediation": "Update the library to a release that fixes the listed advisories, or "
+                       "remove it. The version is read from the script's URL or content, so "
+                       "confirm it on the page before acting. Libraries bundled into a larger "
+                       "file are only found when their banner or hash is intact.",
+        "references": ["https://github.com/RetireJS/retire.js"],
+    },
 }

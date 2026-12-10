@@ -105,5 +105,6 @@ scanners:
       PORT: "443"
       MAX_PAGES: "20"
       MAX_DEPTH: "2"
+      MAX_SCRIPTS: "60"
       TIMEOUT: "20"
       BROWSER_NO_SANDBOX: "1"
