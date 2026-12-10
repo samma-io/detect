@@ -24,6 +24,7 @@ Images are published to `ghcr.io/samma-io/detect-<tool-name>`: tagged `latest` o
 | `whois-scanner` | Registrar, creation and expiry dates, name servers | Domain expiry and ownership changes |
 | `traceroute-scanner` | Network path, hop by hop | Seeing how a target is reached, and when that changes |
 | `waf-scanner` | WAF or CDN fingerprints and three probe requests | Knowing which edge protection fronts a host, if any |
+| `external-resources-scanner` | Every script, style, font, frame and image a site loads (headless Chromium) | Third-party origins, missing SRI, mixed content, blocklisted hosts |
 
 None of them sends attack-like traffic, so they are safe to run often. For deeper checks, the
 operator also runs the classic scanners: [nmap](https://github.com/samma-io/nmap),
@@ -302,6 +303,43 @@ TARGET=example.com docker compose -f http-cookies-scanner/docker-compose.yaml up
 TARGET=example.com docker compose -f waf-scanner/docker-compose.yaml up
 ```
 
+### external-resources-scanner
+
+Crawls the declared target with headless Chromium: it loads `/`, then follows same-origin links
+breadth first up to `MAX_PAGES` pages and `MAX_DEPTH` levels, honouring `robots.txt` (the start
+page is always loaded). It sends GET requests only, never fills or submits a form, stores no
+body, and never reads or logs cookies or headers. URLs are stored without userinfo, query and
+fragment. Every host the browser contacts is resolved first and the request is aborted when it
+resolves to a private, loopback, link-local or otherwise non-global address (a redirect to such
+a host, too); `ALLOW_PRIVATE_TARGETS=true` lifts that for a local test server and is never set
+by the operator. The browser needs 512 MB to 1 GB, a memory-backed `/dev/shm` and, in a pod
+with no capabilities, `BROWSER_NO_SANDBOX=1` (operator#57).
+
+| Variable | Default | Description |
+|---|---|---|
+| `HTTPS` | `True` | Use HTTPS (the default) or plain HTTP |
+| `PORT` | `443`, or `80` with `HTTPS=False` | Port of the start page |
+| `MAX_PAGES` | `20` (max 100) | Pages loaded, the start page included |
+| `MAX_DEPTH` | `2` (max 5) | Link depth from the start page |
+| `TIMEOUT` | `20` | Per-page timeout (seconds) |
+| `TOTAL_TIMEOUT` | `240` | Whole-crawl budget (seconds); a longer crawl stops and says so in the inventory |
+| `USER_AGENT` | `samma-io-external-resources-scanner/1.0` | User-Agent; robots.txt rules are matched for `samma-io` |
+| `BROWSER_NO_SANDBOX` | `0` | `1` runs Chromium with `--no-sandbox` (needed in an unprivileged container) |
+| `BLOCKLIST_DIR` | `/blocklists` | Extra blocklist files (domain per line or hosts format, for example the URLhaus host list or a Phishing.Database domain list), mounted from a ConfigMap or volume |
+
+Third party means a different registrable domain than the target (public suffix list pinned in
+the image). Findings are aggregated per origin and per check, at most 25 origins per check, worst
+first (so a scan stays under the 200-finding ScanReport cap); the INVENTORY finding lists the
+pages and every origin. Fonts, frames and fetches over `http` from an `https` page count as active
+mixed content, images and media as passive. SRI is judged from the DOM (`integrity` attribute), so a
+script that never appears in the DOM is not flagged. The blocklist is offline: a small curated
+list of known-compromised CDNs ships in the image, nothing is sent to a third-party API.
+
+```bash
+TARGET=example.com docker compose -f external-resources-scanner/docker-compose.yaml up
+```
+
+
 ---
 
 ## Finding schema v2
@@ -479,6 +517,13 @@ are fixed per check id; when the same observation deserves different severities 
 | `tls-scanner` | `SAMMA-TLS-SUPPORTED` | INFO | TLS protocol versions and cipher suites accepted |
 | `tls-scanner` | `SAMMA-TLS-CERTIFICATE` | INFO | TLS certificate observed |
 | `traceroute-scanner` | `SAMMA-TRACEROUTE-PATH` | INFO | Network path observed |
+| `external-resources-scanner` | `SAMMA-EXTRES-MIXED-ACTIVE` | HIGH | Active content loaded over plain HTTP from an HTTPS page |
+| `external-resources-scanner` | `SAMMA-EXTRES-MIXED-PASSIVE` | MEDIUM | Images or media loaded over plain HTTP from an HTTPS page |
+| `external-resources-scanner` | `SAMMA-EXTRES-SRI-MISSING` | MEDIUM | Third-party script or stylesheet without Subresource Integrity |
+| `external-resources-scanner` | `SAMMA-EXTRES-THIRD-PARTY-SCRIPT` | INFO | Third-party script origin (one per origin) |
+| `external-resources-scanner` | `SAMMA-EXTRES-THIRD-PARTY-IFRAME` | LOW | Third-party frame embedded (one per origin) |
+| `external-resources-scanner` | `SAMMA-EXTRES-BLOCKLISTED` | HIGH | Resource loaded from a blocklisted host |
+| `external-resources-scanner` | `SAMMA-EXTRES-INVENTORY` | INFO | External resources inventory |
 | `waf-scanner` | `SAMMA-WAF-DETECTED` | INFO | Web application firewall or CDN detected |
 | `waf-scanner` | `SAMMA-WAF-NOT-DETECTED` | LOW | No web application firewall detected |
 | `whois-scanner` | `SAMMA-WHOIS-RECORD` | INFO | WHOIS record observed |
@@ -554,6 +599,13 @@ waf-scanner:
   https: true
   timeout: 5
   user_agent: "samma-io-waf-scanner/1.0"
+
+external-resources-scanner:
+  https: true
+  max_pages: 20
+  max_depth: 2
+  timeout: 20
+  total_timeout: 240
 ```
 
 ---
@@ -584,6 +636,7 @@ ghcr.io/samma-io/detect-whois-scanner:latest
 ghcr.io/samma-io/detect-http-redirect-scanner:latest
 ghcr.io/samma-io/detect-http-cookies-scanner:latest
 ghcr.io/samma-io/detect-waf-scanner:latest
+ghcr.io/samma-io/detect-external-resources-scanner:latest
 ```
 
 Each image is also tagged with the short git SHA (`sha-<7chars>`). A manual run of the workflow
@@ -685,7 +738,8 @@ detect/
 ├── whois-scanner/
 ├── http-redirect-scanner/
 ├── http-cookies-scanner/
-└── waf-scanner/
+├── waf-scanner/
+└── external-resources-scanner/
 
 Each tool directory:
 ├── code/

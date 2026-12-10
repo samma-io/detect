@@ -37,6 +37,7 @@ jobs:
           - http-redirect-scanner
           - http-cookies-scanner
           - waf-scanner
+          - external-resources-scanner
 
     steps:
       - name: Checkout

@@ -90,3 +90,20 @@ scanners:
       PORT: "443"
       TIMEOUT: "5"
       USER_AGENT: "samma-io-waf-scanner/1.0"
+
+  # Needs a memory-backed /dev/shm, more memory and BROWSER_NO_SANDBOX=1, which
+  # this chart does not template; the operator runs it (operator#57). Kept
+  # disabled here.
+  external-resources-scanner:
+    enabled: false
+    target: example.com
+    schedule: "0 9 * * *"
+    job:
+      enabled: false
+    env:
+      HTTPS: "True"
+      PORT: "443"
+      MAX_PAGES: "20"
+      MAX_DEPTH: "2"
+      TIMEOUT: "20"
+      BROWSER_NO_SANDBOX: "1"
