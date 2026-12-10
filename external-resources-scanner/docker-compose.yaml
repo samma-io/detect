@@ -13,6 +13,7 @@ services:
       - PORT=443
       - MAX_PAGES=20
       - MAX_DEPTH=2
+      - MAX_SCRIPTS=60
       - TIMEOUT=20
       - USER_AGENT=samma-io-external-resources-scanner/1.0
       # the container is the sandbox (the operator sets the same variable)
