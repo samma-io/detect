@@ -1,0 +1,15 @@
+# Curated hosts of known-compromised or malicious script CDNs. One domain per
+# line; subdomains match. Add larger feeds (URLhaus host list, Phishing.Database
+# domain lists) as extra files in BLOCKLIST_DIR (default /blocklists), for
+# example from a ConfigMap; no customer domain is ever sent to a lookup API.
+#
+# polyfill.io supply-chain attack (June 2024) and the operator's related domains
+polyfill.io
+bootcdn.net
+bootcss.com
+staticfile.net
+staticfile.org
+unionadjs.com
+xhsbpza.com
+union.macoms.la
+newcrbpc.com

@@ -32,11 +32,11 @@ inspect the JSON lines in `<tool>/out/`.
 
 ## CI/CD
 
-`.github/workflows/docker-build.yml` runs on every push to `main`. It uses a matrix strategy to build all 10 tool images in parallel and pushes them to GHCR as `ghcr.io/samma-io/detect-<tool-name>:latest` and `ghcr.io/samma-io/detect-<tool-name>:sha-<short-sha>`.
+`.github/workflows/docker-build.yml` runs on every push to `main`. It uses a matrix strategy to build all 11 tool images in parallel and pushes them to GHCR as `ghcr.io/samma-io/detect-<tool-name>:latest` and `ghcr.io/samma-io/detect-<tool-name>:sha-<short-sha>`.
 
 The workflow authenticates to GHCR using the automatic `GITHUB_TOKEN`; no secrets need to be configured. `latest` is pushed only from `main` (a `workflow_dispatch` run from another branch pushes the sha tag only).
 
-`.github/workflows/release.yaml` runs on tags `v*`: it checks that the tag equals `VERSION`, runs the unit tests, builds the ten images for linux/amd64 and linux/arm64 tagged `<version>` and `<version>-<short sha>` (never `latest`), and creates the GitHub release with every image's digest plus a `detect-<version>-images.txt` list. Releasing is: change `VERSION`, merge, push the tag. The operator chart pins these images with `scanners.detectTag`.
+`.github/workflows/release.yaml` runs on tags `v*`: it checks that the tag equals `VERSION`, runs the unit tests, builds the eleven images for linux/amd64 and linux/arm64 tagged `<version>` and `<version>-<short sha>` (never `latest`), and creates the GitHub release with every image's digest plus a `detect-<version>-images.txt` list. Releasing is: change `VERSION`, merge, push the tag. The operator chart pins these images with `scanners.detectTag`.
 
 ## Architecture
 
@@ -97,6 +97,10 @@ Each tool's `manifest/` directory contains two files with identical structure:
 - `cron.yaml` — `batch/v1 CronJob`
 
 Both embed the Filebeat config and liveness script as ConfigMaps in the same file (multi-doc YAML). ConfigMap names are suffixed per tool (`-ps`, `-tr`, `-tls`, `-hh`, `-dns`, `-ssh`, `-whois`, `-hr`, `-ck`) to avoid collisions in the `samma-io` namespace.
+
+### external-resources-scanner (headless Chromium)
+
+Python + Playwright driving Playwright's own `chromium-headless-shell`, installed in the image (`PLAYWRIGHT_BROWSERS_PATH=/opt/playwright`). Its `code/` has more than `scan.py`: `extres_analysis.py` (URLs, public suffix list, merge, per-origin aggregation, pure), `extres_guard.py` (SSRF host guard, offline blocklist, pure) and `extres_crawl.py` (the only file that imports Playwright, lazily). `scan.py` puts its own directory on `sys.path` so the tests can import it; the tests inject a fake `crawl_`. The public suffix list is fetched at image build from a pinned commit and verified against a pinned sha256 (Dockerfile `PSL_COMMIT`/`PSL_SHA256`); the curated blocklist is `data/curated-blocklist.txt`. The operator runs it with `ScannerSpec.browser` (resources, `/dev/shm`, `BROWSER_NO_SANDBOX=1`); the chart in `charts/` cannot, so its entry is disabled.
 
 ## Adding a new tool
 

@@ -9,12 +9,13 @@ Run ``python3 -m samma_finding.catalog`` to print the catalogue as JSON.
 """
 
 from .. import schema
-from . import (dns_scanner, http_cookies_scanner, http_headers_scanner, http_redirect_scanner,
+from . import (dns_scanner, external_resources_scanner, http_cookies_scanner, http_headers_scanner, http_redirect_scanner,
                port_scanner, ssh_banner_scanner, tls_scanner,
                traceroute_scanner, waf_scanner, whois_scanner)
 
 SCANNERS = {
     "dns-scanner": dns_scanner,
+    "external-resources-scanner": external_resources_scanner,
     "http-cookies-scanner": http_cookies_scanner,
     "http-headers-scanner": http_headers_scanner,
     "http-redirect-scanner": http_redirect_scanner,

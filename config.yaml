@@ -57,3 +57,11 @@ waf-scanner:
   https: true
   timeout: 5
   user_agent: "samma-io-waf-scanner/1.0"
+
+external-resources-scanner:
+  https: true
+  max_pages: 20
+  max_depth: 2
+  timeout: 20
+  total_timeout: 240
+  user_agent: "samma-io-external-resources-scanner/1.0"

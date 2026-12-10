@@ -43,6 +43,13 @@ class CatalogueTest(unittest.TestCase):
 
     def test_severities_follow_the_agreed_rules(self):
         expected = {
+            ("external-resources-scanner", "SAMMA-EXTRES-MIXED-ACTIVE"): "HIGH",
+            ("external-resources-scanner", "SAMMA-EXTRES-MIXED-PASSIVE"): "MEDIUM",
+            ("external-resources-scanner", "SAMMA-EXTRES-SRI-MISSING"): "MEDIUM",
+            ("external-resources-scanner", "SAMMA-EXTRES-THIRD-PARTY-SCRIPT"): "INFO",
+            ("external-resources-scanner", "SAMMA-EXTRES-THIRD-PARTY-IFRAME"): "LOW",
+            ("external-resources-scanner", "SAMMA-EXTRES-BLOCKLISTED"): "HIGH",
+            ("external-resources-scanner", "SAMMA-EXTRES-INVENTORY"): "INFO",
             ("tls-scanner", "SAMMA-TLS-PROTOCOL-DEPRECATED"): "HIGH",
             ("tls-scanner", "SAMMA-TLS-CIPHER-WEAK"): "MEDIUM",
             ("tls-scanner", "SAMMA-TLS-CERT-EXPIRED"): "HIGH",

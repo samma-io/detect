@@ -80,6 +80,7 @@ jobs:
           - http-redirect-scanner
           - http-cookies-scanner
           - waf-scanner
+          - external-resources-scanner
     env:
       IMAGE: ghcr.io/${{ needs.verify.outputs.owner }}/detect-${{ matrix.scanner }}
       VERSION: ${{ needs.verify.outputs.version }}
