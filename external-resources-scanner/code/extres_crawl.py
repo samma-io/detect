@@ -28,6 +28,7 @@ SKIP_EXTENSIONS = (
 )
 MAX_LINKS_PER_PAGE = 200
 MAX_ROBOTS_BYTES = 512 * 1024
+MAX_SCRIPT_BYTES = 2 * 1024 * 1024
 
 DOM_SCRIPT = """() => {
   const out = [];
@@ -103,8 +104,14 @@ def parse_robots(status, text):
     return parser, "unreachable"
 
 
-def crawl(target, opts, guard, psl, target_registrable):
+def crawl(target, opts, guard, psl, target_registrable, script_hook=None):
     """Run the crawl and return ``{"start_url", "pages", "info"}``.
+
+    ``script_hook(url, body)`` (the retire.js pass) is called once per distinct
+    script, up to ``max_scripts``, with the script fetched directly through the
+    browser context after the host guard has approved every hop (no redirect
+    to a non-public address, at most ``MAX_SCRIPT_BYTES``). Its return value
+    lands in ``result["scripts"][stripped_url]``; the body is dropped.
 
     Raises when the start page cannot be loaded at all: there is nothing to
     judge then, and the run fails like the other web scanners do.
@@ -119,6 +126,8 @@ def crawl(target, opts, guard, psl, target_registrable):
             "skipped_robots": 0, "skipped_cap": 0, "blocked_requests": [], "aborted_methods": 0,
             "off_origin_navigations": 0, "truncated": []}
     pages = []
+    script_urls = {}  # stripped url -> url as the page wrote it (in memory only)
+    scripts = {}
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
@@ -171,16 +180,64 @@ def crawl(target, opts, guard, psl, target_registrable):
                     info["skipped_robots"] += 1
                     continue
                 record, links = _visit(context, url, depth, opts, psl, target_registrable, origin, pages)
+                for raw in record.pop("_script_urls", ()):
+                    script_urls.setdefault(analysis.strip_url(raw), raw)
                 pages.append(record)
                 if not pages[0].get("status") and len(pages) == 1:
                     raise RuntimeError("start page could not be loaded: %s" % record.get("error", "no response"))
                 if depth < opts["max_depth"]:
                     for link in crawlable_links(links, origin, seen_paths):
                         queue.append((link, depth + 1))
+            if script_hook is not None:
+                _analyze_scripts(context, script_urls, script_hook, guard, opts, deadline, scripts, info)
         finally:
             browser.close()
     info["truncated"] = sorted(set(info["truncated"]))
-    return {"start_url": start, "pages": pages, "info": info}
+    return {"start_url": start, "pages": pages, "info": info, "scripts": scripts}
+
+
+def _fetch_script(context, url, guard, opts):
+    """The body of one script, or ``None``. Redirects are followed by hand so
+    every hop passes the host guard."""
+    for _hop in range(4):
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https"):
+            return None
+        guard.check(parts.hostname)
+        response = context.request.get(url, timeout=opts["timeout"] * 1000, max_redirects=0,
+                                       fail_on_status_code=False)
+        if response.status in (301, 302, 303, 307, 308):
+            location = response.headers.get("location")
+            if not location:
+                return None
+            url = urllib.parse.urljoin(url, location)
+            continue
+        if response.status != 200:
+            return None
+        length = response.headers.get("content-length", "")
+        if length.isdigit() and int(length) > MAX_SCRIPT_BYTES:
+            return None
+        body = response.body()
+        return body[:MAX_SCRIPT_BYTES]
+    return None
+
+
+def _analyze_scripts(context, script_urls, hook, guard, opts, deadline, scripts, info):
+    for stripped, raw in sorted(script_urls.items())[:opts["max_scripts"]]:
+        if time.monotonic() > deadline:
+            info["truncated"].append("time limit")
+            break
+        item = {"fetched": False, "size": None, "detections": []}
+        try:
+            body = _fetch_script(context, raw, guard, opts)
+            if body is not None:
+                item["fetched"], item["size"] = True, len(body)
+            item["detections"] = hook(raw, body)
+        except Exception as exc:
+            item["error"] = type(exc).__name__
+        scripts[stripped] = item
+    if len(script_urls) > opts["max_scripts"]:
+        info["truncated"].append("script cap")
 
 
 def _fetch_robots(context, start, opts, info):
@@ -233,6 +290,8 @@ def _visit(context, url, depth, opts, psl, target_registrable, origin, pages):
         links = dom["links"]
         record["resources"] = analysis.merge_resources(
             list(network.values()), dom["resources"], page.url, target_registrable, psl)
+        record["_script_urls"] = [i["url"] for i in list(network.values()) + dom["resources"]
+                                  if i["type"] == "script" and i["url"].startswith(("http://", "https://"))]
     except Exception as exc:
         message = str(exc).splitlines()[0] if str(exc) else ""
         record["error"] = "%s: %s" % (type(exc).__name__, re.sub(r"\?\S*", "", message)[:200])

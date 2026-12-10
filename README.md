@@ -322,18 +322,30 @@ with no capabilities, `BROWSER_NO_SANDBOX=1` (operator#57).
 | `MAX_PAGES` | `20` (max 100) | Pages loaded, the start page included |
 | `MAX_DEPTH` | `2` (max 5) | Link depth from the start page |
 | `TIMEOUT` | `20` | Per-page timeout (seconds) |
+| `MAX_SCRIPTS` | `60` (max 200, `0` turns the library pass off) | Distinct scripts fetched for the retire.js pass |
 | `TOTAL_TIMEOUT` | `240` | Whole-crawl budget (seconds); a longer crawl stops and says so in the inventory |
 | `USER_AGENT` | `samma-io-external-resources-scanner/1.0` | User-Agent; robots.txt rules are matched for `samma-io` |
 | `BROWSER_NO_SANDBOX` | `0` | `1` runs Chromium with `--no-sandbox` (needed in an unprivileged container) |
 | `BLOCKLIST_DIR` | `/blocklists` | Extra blocklist files (domain per line or hosts format, for example the URLhaus host list or a Phishing.Database domain list), mounted from a ConfigMap or volume |
 
 Third party means a different registrable domain than the target (public suffix list pinned in
-the image). Findings are aggregated per origin and per check, at most 25 origins per check, worst
-first (so a scan stays under the 200-finding ScanReport cap); the INVENTORY finding lists the
+the image). Findings are aggregated per origin and per check, at most 19 origins per check, worst
+first (ten checks and the inventory: 191 findings at most, under the 200-finding ScanReport cap); the INVENTORY finding lists the
 pages and every origin. Fonts, frames and fetches over `http` from an `https` page count as active
 mixed content, images and media as passive. SRI is judged from the DOM (`integrity` attribute), so a
 script that never appears in the DOM is not flagged. The blocklist is offline: a small curated
 list of known-compromised CDNs ships in the image, nothing is sent to a third-party API.
+
+**JavaScript libraries (retire.js).** Each distinct script the crawl found (up to `MAX_SCRIPTS`,
+inline scripts excluded) is fetched once, straight from its origin, only after the host guard has
+approved the address and every redirect hop (no more than 2 MB, never stored), and matched against the
+[retire.js](https://github.com/RetireJS/retire.js) repository (Apache-2.0): `uri`, `filename`, `filecontent`
+and `hashes` extractors, then the repository's `atOrAbove`/`below` ranges. The repository snapshot
+(`jsrepository-v4.json`) is downloaded at image build from a pinned retire.js commit and checked against a
+pinned sha256 (Dockerfile `RETIRE_COMMIT`, `RETIRE_SHA256`). It is matched in Python, so the `func` and
+`ast` extractors, which need a JavaScript engine, are not used, and a library only they identify is not
+found. One finding per script origin and severity lists every vulnerable library there with its CVE ids
+(`cveIds`), and the inventory lists every detected library.
 
 ```bash
 TARGET=example.com docker compose -f external-resources-scanner/docker-compose.yaml up
@@ -523,6 +535,10 @@ are fixed per check id; when the same observation deserves different severities 
 | `external-resources-scanner` | `SAMMA-EXTRES-THIRD-PARTY-SCRIPT` | INFO | Third-party script origin (one per origin) |
 | `external-resources-scanner` | `SAMMA-EXTRES-THIRD-PARTY-IFRAME` | LOW | Third-party frame embedded (one per origin) |
 | `external-resources-scanner` | `SAMMA-EXTRES-BLOCKLISTED` | HIGH | Resource loaded from a blocklisted host |
+| `external-resources-scanner` | `SAMMA-EXTRES-JS-VULN-CRITICAL` | CRITICAL | JavaScript library with a known critical vulnerability |
+| `external-resources-scanner` | `SAMMA-EXTRES-JS-VULN-HIGH` | HIGH | JavaScript library with a known high-severity vulnerability |
+| `external-resources-scanner` | `SAMMA-EXTRES-JS-VULN-MEDIUM` | MEDIUM | JavaScript library with a known medium-severity vulnerability |
+| `external-resources-scanner` | `SAMMA-EXTRES-JS-VULN-LOW` | LOW | JavaScript library with a known low-severity vulnerability |
 | `external-resources-scanner` | `SAMMA-EXTRES-INVENTORY` | INFO | External resources inventory |
 | `waf-scanner` | `SAMMA-WAF-DETECTED` | INFO | Web application firewall or CDN detected |
 | `waf-scanner` | `SAMMA-WAF-NOT-DETECTED` | LOW | No web application firewall detected |
@@ -606,6 +622,7 @@ external-resources-scanner:
   max_depth: 2
   timeout: 20
   total_timeout: 240
+  max_scripts: 60
 ```
 
 ---

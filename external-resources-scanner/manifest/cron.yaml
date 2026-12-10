@@ -86,6 +86,8 @@ spec:
                 value: "20"
               - name: MAX_DEPTH
                 value: "2"
+              - name: MAX_SCRIPTS
+                value: "60"
               - name: TIMEOUT
                 value: "20"
               - name: BROWSER_NO_SANDBOX
