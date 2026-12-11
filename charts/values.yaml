@@ -5,6 +5,11 @@ nats:
 
 image:
   registry: ghcr.io
+  # Release tag of the detect-* images (ghcr.io/samma-io/detect-<scanner>:<tag>).
+  # Empty falls back to the chart appVersion. Pin to a released version; the
+  # operator chart pins its own via scanners.detectTag and does not use this chart.
+  # --set image.tag=latest restores the old moving tag (not recommended).
+  tag: "2.0.5"
   pullPolicy: IfNotPresent
 
 scanners:
